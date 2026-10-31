@@ -1,0 +1,28 @@
+{
+  "name": "live-wire",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Type-safe real-time events for live experiences. One Zod schema, typed on the server and in the browser.",
+  "license": "MIT",
+  "author": "Hermenegildo Santos",
+  "type": "module",
+  "packageManager": "pnpm@10.34.6",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "example:poll": "pnpm --filter @live-wire/example-live-poll start"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.4",
+    "@types/node": "^22.0.0",
+    "typescript": "~5.9.3",
+    "vitest": "^4.1.12"
+  }
+}

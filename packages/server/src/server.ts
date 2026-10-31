@@ -1,0 +1,205 @@
+import type { Server as HttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import {
+  decodeClientMessage,
+  type EventData,
+  type EventMap,
+  type EventName,
+  type EventRegistry,
+  encode,
+  PROTOCOL_VERSION,
+  type RawServerMessage,
+} from "@live-wire/core";
+import { type WebSocket, WebSocketServer } from "ws";
+import { RoomRegistry } from "./rooms.ts";
+
+export interface LiveWireServerOptions<E extends EventMap> {
+  /** The shared event registry created with `defineEvents`. */
+  readonly events: EventRegistry<E>;
+  /** Port to listen on. Use 0 for a random free port. Ignored when `server` is set. */
+  readonly port?: number;
+  readonly host?: string;
+  /** Attach to an existing HTTP server instead of opening a port. */
+  readonly server?: HttpServer;
+  readonly path?: string;
+  /** Maximum incoming frame size in bytes. Defaults to 64 KiB. */
+  readonly maxPayloadBytes?: number;
+  /** Maximum rooms a single connection may join. Defaults to 32. */
+  readonly maxRoomsPerConnection?: number;
+  /** Clock used for envelope timestamps. Injectable for tests. */
+  readonly now?: () => number;
+}
+
+export interface LiveWireServer<E extends EventMap> {
+  /** The port actually bound (useful with `port: 0`). */
+  readonly port: number;
+  /** Sequence and broadcast an event from the server side. Returns the assigned seq. */
+  broadcast<K extends EventName<E>>(roomId: string, type: K, data: EventData<E, K>): number;
+  /** Number of connections currently in a room. */
+  roomSize(roomId: string): number;
+  close(): Promise<void>;
+}
+
+interface Connection {
+  readonly socket: WebSocket;
+  readonly rooms: Set<string>;
+}
+
+function send(socket: WebSocket, message: RawServerMessage): void {
+  // TODO(back-pressure, week 6): check socket.bufferedAmount against a high-water mark
+  // and apply the policy from ADR 0001 (drop, coalesce or disconnect slow consumers).
+  if (socket.readyState === socket.OPEN) socket.send(encode(message));
+}
+
+/**
+ * Start a live-wire server. Resolves once it is listening.
+ *
+ * Scope today: rooms, join and leave, validated emits, per-room sequenced fan-out.
+ * Replay, back-pressure, moderation and horizontal scaling are tracked in ROADMAP.md.
+ */
+export async function createLiveWireServer<E extends EventMap>(
+  options: LiveWireServerOptions<E>,
+): Promise<LiveWireServer<E>> {
+  const {
+    events,
+    maxPayloadBytes = 64 * 1024,
+    maxRoomsPerConnection = 32,
+    now = Date.now,
+  } = options;
+
+  const rooms = new RoomRegistry<Connection>();
+
+  const wss = options.server
+    ? new WebSocketServer({
+        server: options.server,
+        maxPayload: maxPayloadBytes,
+        ...(options.path ? { path: options.path } : {}),
+      })
+    : new WebSocketServer({
+        port: options.port ?? 0,
+        maxPayload: maxPayloadBytes,
+        ...(options.host ? { host: options.host } : {}),
+        ...(options.path ? { path: options.path } : {}),
+      });
+
+  function fanOut(roomId: string, type: string, data: unknown): number {
+    const room = rooms.get(roomId);
+    if (!room) return 0;
+    const seq = rooms.nextSeq(room);
+    const frame = encode({
+      v: PROTOCOL_VERSION,
+      kind: "event",
+      roomId,
+      seq,
+      ts: now(),
+      type,
+      data,
+    });
+    // TODO(replay, week 4): append `frame` to the room's bounded replay buffer here.
+    for (const member of room.members) {
+      if (member.socket.readyState === member.socket.OPEN) member.socket.send(frame);
+    }
+    return seq;
+  }
+
+  wss.on("connection", (socket) => {
+    const connection: Connection = { socket, rooms: new Set() };
+
+    socket.on("message", (raw, isBinary) => {
+      if (isBinary) {
+        send(socket, {
+          v: PROTOCOL_VERSION,
+          kind: "error",
+          code: "invalid_envelope",
+          message: "Binary frames are not supported yet",
+        });
+        return;
+      }
+
+      const decoded = decodeClientMessage(events, raw.toString());
+      if (!decoded.ok) {
+        send(socket, { v: PROTOCOL_VERSION, kind: "error", ...decoded.error });
+        return;
+      }
+
+      const message = decoded.value;
+      switch (message.kind) {
+        case "join": {
+          if (
+            !connection.rooms.has(message.roomId) &&
+            connection.rooms.size >= maxRoomsPerConnection
+          ) {
+            send(socket, {
+              v: PROTOCOL_VERSION,
+              kind: "error",
+              code: "too_many_rooms",
+              message: `A connection may join at most ${maxRoomsPerConnection} rooms`,
+              roomId: message.roomId,
+            });
+            return;
+          }
+          const room = rooms.join(message.roomId, connection);
+          connection.rooms.add(message.roomId);
+          // TODO(replay, week 4): accept `sinceSeq` on join and replay missed events.
+          send(socket, { v: PROTOCOL_VERSION, kind: "joined", roomId: room.id, seq: room.seq });
+          return;
+        }
+        case "leave": {
+          rooms.leave(message.roomId, connection);
+          connection.rooms.delete(message.roomId);
+          send(socket, { v: PROTOCOL_VERSION, kind: "left", roomId: message.roomId });
+          return;
+        }
+        case "emit": {
+          if (!connection.rooms.has(message.roomId)) {
+            send(socket, {
+              v: PROTOCOL_VERSION,
+              kind: "error",
+              code: "not_in_room",
+              message: "Join a room before emitting to it",
+              roomId: message.roomId,
+            });
+            return;
+          }
+          // TODO(moderation, week 7): route events marked as moderated into the
+          // approve-before-broadcast queue instead of fanning out immediately.
+          fanOut(message.roomId, message.type, message.data);
+          return;
+        }
+      }
+    });
+
+    socket.on("close", () => {
+      for (const roomId of connection.rooms) rooms.leave(roomId, connection);
+      connection.rooms.clear();
+    });
+  });
+
+  if (!options.server) {
+    await new Promise<void>((resolve, reject) => {
+      wss.once("listening", resolve);
+      wss.once("error", reject);
+    });
+  }
+
+  const address = (options.server?.address() ?? wss.address()) as AddressInfo | string | null;
+  const port = typeof address === "object" && address ? address.port : 0;
+
+  return {
+    port,
+    broadcast(roomId, type, data) {
+      const payload = events.parse(type, data);
+      if (!payload.ok) throw new TypeError(`Invalid payload for "${type}": ${payload.message}`);
+      return fanOut(roomId, type, payload.data);
+    },
+    roomSize(roomId) {
+      return rooms.size(roomId);
+    },
+    close() {
+      return new Promise<void>((resolve, reject) => {
+        for (const client of wss.clients) client.terminate();
+        wss.close((error) => (error ? reject(error) : resolve()));
+      });
+    },
+  };
+}

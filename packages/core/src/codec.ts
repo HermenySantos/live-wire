@@ -1,0 +1,84 @@
+import type { z } from "zod";
+import type { EventMap, EventRegistry } from "./events.ts";
+import {
+  type ClientMessage,
+  clientMessageSchema,
+  type ErrorCode,
+  type RawClientMessage,
+  type RawServerMessage,
+  type ServerMessage,
+  serverMessageSchema,
+} from "./protocol.ts";
+
+export interface DecodeError {
+  readonly code: Extract<
+    ErrorCode,
+    "invalid_json" | "invalid_envelope" | "unknown_event" | "invalid_payload"
+  >;
+  readonly message: string;
+}
+
+export type DecodeResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: DecodeError };
+
+/** Serialize a protocol message. Text frames carrying JSON for now (see ADR 0001). */
+export function encode(message: RawClientMessage | RawServerMessage): string {
+  return JSON.stringify(message);
+}
+
+function parseJson(raw: string): DecodeResult<unknown> {
+  try {
+    return { ok: true, value: JSON.parse(raw) as unknown };
+  } catch {
+    return { ok: false, error: { code: "invalid_json", message: "Frame is not valid JSON" } };
+  }
+}
+
+function decodeWith<S extends z.ZodType, E extends EventMap, T>(
+  schema: S,
+  registry: EventRegistry<E>,
+  raw: string,
+): DecodeResult<T> {
+  const json = parseJson(raw);
+  if (!json.ok) return json;
+
+  const envelope = schema.safeParse(json.value);
+  if (!envelope.success) {
+    return {
+      ok: false,
+      error: { code: "invalid_envelope", message: envelope.error.message },
+    };
+  }
+
+  const message = envelope.data as { kind: string; type?: string; data?: unknown };
+  if (message.kind === "emit" || message.kind === "event") {
+    const type = message.type ?? "";
+    if (!registry.has(type)) {
+      return { ok: false, error: { code: "unknown_event", message: `Unknown event "${type}"` } };
+    }
+    const payload = registry.parse(type, message.data);
+    if (!payload.ok) {
+      return { ok: false, error: { code: "invalid_payload", message: payload.message } };
+    }
+    return { ok: true, value: { ...message, data: payload.data } as T };
+  }
+
+  return { ok: true, value: message as T };
+}
+
+/** Decode and validate a frame received by the server. */
+export function decodeClientMessage<E extends EventMap>(
+  registry: EventRegistry<E>,
+  raw: string,
+): DecodeResult<ClientMessage<E>> {
+  return decodeWith(clientMessageSchema, registry, raw);
+}
+
+/** Decode and validate a frame received by the client. */
+export function decodeServerMessage<E extends EventMap>(
+  registry: EventRegistry<E>,
+  raw: string,
+): DecodeResult<ServerMessage<E>> {
+  return decodeWith(serverMessageSchema, registry, raw);
+}

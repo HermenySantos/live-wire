@@ -1,0 +1,140 @@
+# live-wire
+
+[![CI](https://github.com/HermenySantos/live-wire/actions/workflows/ci.yml/badge.svg)](https://github.com/HermenySantos/live-wire/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+
+**Type-safe real-time events for live experiences.** Define every WebSocket event once with
+Zod. The server and the browser both get full type safety and runtime validation, with no
+hand-written message types and no drift between the two ends of the wire.
+
+> **Status: early.** Started November 2026. The core, a minimal server and a typed client work
+> today. Replay, back-pressure, moderation and horizontal scaling are on the
+> [roadmap](./ROADMAP.md). APIs will change before 0.1.
+
+## Why
+
+Live events (a conference keynote, a product launch, a stadium screen, a classroom quiz) are
+the worst time for a real-time system to surprise you. Everyone connects in the same minute,
+networks are flaky, and you cannot ask the audience to refresh and try again. The failure
+modes are predictable:
+
+- **Schema drift.** The server renames a field, the browser keeps sending the old shape, and
+  nothing fails until production. live-wire derives both ends from one schema and validates
+  every frame at the boundary.
+- **Thundering herds.** Thousands of clients join many rooms at the same moment. Fan-out has
+  to stay cheap and slow clients must not stall fast ones.
+- **Lost or reordered messages.** Mobile clients drop and reconnect constantly. Every event
+  carries a per-room sequence number so clients can detect gaps and replay what they missed.
+- **Unmoderated content on a big screen.** User-generated messages often need a human to
+  approve them before they reach everyone. That should be a first-class step, not a hack.
+
+## Quick start
+
+Requires Node 20+ and pnpm (`corepack enable`).
+
+```sh
+git clone https://github.com/HermenySantos/live-wire.git
+cd live-wire
+pnpm install
+pnpm check            # typecheck, lint, test
+pnpm example:poll     # 25 simulated voters on a live poll
+```
+
+## Example
+
+Define the events once and share the file between server and browser:
+
+```ts
+// schema.ts
+import { defineEvents } from "@live-wire/core";
+import { z } from "zod";
+
+export const events = defineEvents({
+  vote: z.object({ option: z.enum(["tabs", "spaces"]) }),
+  results: z.object({ counts: z.record(z.string(), z.number()), total: z.number() }),
+});
+```
+
+Server:
+
+```ts
+import { createLiveWireServer } from "@live-wire/server";
+import { events } from "./schema";
+
+const server = await createLiveWireServer({ events, port: 8787 });
+
+// Typed: "results" must match its schema, or this does not compile.
+server.broadcast("poll:1", "results", { counts: { tabs: 3, spaces: 1 }, total: 4 });
+```
+
+Browser:
+
+```ts
+import { createLiveWireClient } from "@live-wire/client";
+import { events } from "./schema";
+
+const client = createLiveWireClient({ url: "ws://localhost:8787", events });
+await client.join("poll:1");
+
+client.on("results", ({ counts, total }, { seq }) => {
+  // counts and total are fully typed; seq is the per-room sequence number
+  render(counts, total);
+});
+
+client.emit("poll:1", "vote", { option: "tabs" });
+// client.emit("poll:1", "vote", { option: "both" }); // compile error, and rejected at runtime
+```
+
+See [`examples/live-poll`](./examples/live-poll) for a runnable version.
+
+## Packages
+
+| Package                                  | What it does                                                                                          |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| [`@live-wire/core`](./packages/core)     | `defineEvents`, the typed message envelope (`seq`, `roomId`, `ts`), encode and decode with validation |
+| [`@live-wire/server`](./packages/server) | Minimal server on [`ws`](https://github.com/websockets/ws): rooms, join and leave, sequenced fan-out  |
+| [`@live-wire/client`](./packages/client) | Browser client with typed `on` and `emit`, sequence tracking, duplicate dropping                      |
+
+## Wire protocol
+
+Every frame is a versioned JSON envelope. Server events look like this:
+
+```json
+{
+  "v": 1,
+  "kind": "event",
+  "roomId": "poll:1",
+  "seq": 42,
+  "ts": 1793500000000,
+  "type": "vote",
+  "data": { "option": "tabs" }
+}
+```
+
+`seq` is assigned by the server, strictly increasing per room. The full design, including
+ordering, replay and back-pressure, is in
+[ADR 0001](./docs/design/0001-architecture.md).
+
+## Roadmap
+
+- [x] Shared Zod schema with `defineEvents`, typed envelope, validated codec
+- [x] Rooms with join and leave, per-room sequence numbers, fan-out
+- [x] Typed browser client with `on` and `emit`
+- [ ] Reconnect with jittered backoff and automatic re-join
+- [ ] Replay from a bounded per-room buffer using `sinceSeq`
+- [ ] Back-pressure: high-water marks and slow-consumer policy
+- [ ] Approve-before-broadcast moderation queue
+- [ ] Load-test harness: many rooms going live at once, latency percentiles
+- [ ] Redis pub/sub adapter for multiple Node processes
+- [ ] Broker adapter (NATS or Kafka) and the scaling write-up
+- [ ] Published packages on npm with ESM builds
+
+Week by week plan: [ROADMAP.md](./ROADMAP.md).
+
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](./CONTRIBUTING.md).
+
+## License
+
+[MIT](./LICENSE) © 2026 Hermenegildo Santos

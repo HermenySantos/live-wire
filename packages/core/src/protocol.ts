@@ -1,0 +1,97 @@
+import { z } from "zod";
+import type { EventData, EventMap, EventName } from "./events.ts";
+
+/** Wire protocol version. Bump on any breaking change to the envelope. */
+export const PROTOCOL_VERSION = 1;
+
+export const roomIdSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[\w.:-]+$/, "roomId may only contain letters, digits, _ . : -");
+
+const version = z.literal(PROTOCOL_VERSION);
+const eventType = z.string().min(1).max(64);
+const seq = z.number().int().nonnegative();
+
+/** Messages a client sends to the server. */
+export const clientMessageSchema = z.discriminatedUnion("kind", [
+  z.object({ v: version, kind: z.literal("join"), roomId: roomIdSchema }),
+  z.object({ v: version, kind: z.literal("leave"), roomId: roomIdSchema }),
+  z.object({
+    v: version,
+    kind: z.literal("emit"),
+    roomId: roomIdSchema,
+    type: eventType,
+    data: z.unknown(),
+  }),
+]);
+
+export const errorCodeSchema = z.enum([
+  "invalid_json",
+  "invalid_envelope",
+  "unknown_event",
+  "invalid_payload",
+  "not_in_room",
+  "too_many_rooms",
+]);
+
+/** Messages the server sends to a client. */
+export const serverMessageSchema = z.discriminatedUnion("kind", [
+  z.object({
+    v: version,
+    kind: z.literal("event"),
+    roomId: roomIdSchema,
+    seq,
+    ts: z.number().int().nonnegative(),
+    type: eventType,
+    data: z.unknown(),
+  }),
+  /** Sent after a join. `seq` is the last sequence number issued in the room. */
+  z.object({ v: version, kind: z.literal("joined"), roomId: roomIdSchema, seq }),
+  z.object({ v: version, kind: z.literal("left"), roomId: roomIdSchema }),
+  z.object({
+    v: version,
+    kind: z.literal("error"),
+    code: errorCodeSchema,
+    message: z.string(),
+    roomId: roomIdSchema.optional(),
+  }),
+]);
+
+export type ErrorCode = z.infer<typeof errorCodeSchema>;
+export type RawClientMessage = z.infer<typeof clientMessageSchema>;
+export type RawServerMessage = z.infer<typeof serverMessageSchema>;
+
+/** A typed event envelope: the payload is narrowed by `type`. */
+export type EventEnvelope<E extends EventMap, K extends EventName<E> = EventName<E>> = {
+  [P in K]: {
+    readonly v: typeof PROTOCOL_VERSION;
+    readonly kind: "event";
+    readonly roomId: string;
+    /** Per-room, strictly increasing, starts at 1. */
+    readonly seq: number;
+    /** Server time in epoch milliseconds when the event was sequenced. */
+    readonly ts: number;
+    readonly type: P;
+    readonly data: EventData<E, P>;
+  };
+}[K];
+
+export type EmitMessage<E extends EventMap, K extends EventName<E> = EventName<E>> = {
+  [P in K]: {
+    readonly v: typeof PROTOCOL_VERSION;
+    readonly kind: "emit";
+    readonly roomId: string;
+    readonly type: P;
+    readonly data: EventData<E, P>;
+  };
+}[K];
+
+export type ClientMessage<E extends EventMap> =
+  | Extract<RawClientMessage, { kind: "join" | "leave" }>
+  | EmitMessage<E>;
+
+export type ServerMessage<E extends EventMap> =
+  | Extract<RawServerMessage, { kind: "joined" | "left" | "error" }>
+  | EventEnvelope<E>;

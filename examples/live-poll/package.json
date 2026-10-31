@@ -1,0 +1,21 @@
+{
+  "name": "@live-wire/example-live-poll",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/demo.ts",
+    "server": "tsx src/server.ts"
+  },
+  "dependencies": {
+    "@live-wire/client": "workspace:*",
+    "@live-wire/core": "workspace:*",
+    "@live-wire/server": "workspace:*",
+    "ws": "^8.18.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "tsx": "^4.20.0",
+    "@types/ws": "^8.18.0"
+  }
+}

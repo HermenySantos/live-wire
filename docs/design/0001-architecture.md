@@ -1,0 +1,134 @@
+# ADR 0001: Architecture of live-wire
+
+- **Status:** Accepted for v0, revisited at week 9 (horizontal scaling)
+- **Date:** 2026-11
+- **Author:** Hermenegildo Santos
+
+## Context
+
+Real-time features for live events have a sharp load profile. Traffic is near zero, then many
+rooms go live in the same minute, each with hundreds or thousands of clients on unreliable
+networks. Mistakes are visible to everyone at once and cannot be retried later. Most WebSocket
+code in the wild hand-writes message types on both sides, has no ordering or replay story,
+and treats slow clients the same as fast ones.
+
+## Goals
+
+1. **One schema, two ends.** Every event is defined once with Zod. Server and client types are
+   inferred from it, and every incoming frame is validated at the boundary.
+2. **Per-room ordering.** All members of a room see events in the same order.
+3. **Recoverable disconnects.** A client that drops for a few seconds can rejoin and receive
+   what it missed, or learn reliably that it must resync.
+4. **Protect the fast from the slow.** One slow consumer must not increase latency for the
+   rest of the room or grow server memory without bound.
+5. **Moderation as a primitive.** Approve-before-broadcast is part of the protocol.
+6. **A clear scaling path** from one Node process to many, without changing application code.
+
+## Non-goals
+
+- Global total ordering across rooms.
+- Exactly-once delivery. Delivery is at-least-once with client-side de-duplication by `seq`.
+- Persistence beyond a bounded replay window. live-wire is not a database or an event store.
+- Binary encodings, encryption and presence in v0.
+
+## Decision
+
+### Message envelope
+
+Every frame is a versioned JSON object, validated with Zod on receipt.
+
+Client to server:
+
+| kind    | fields                            |
+| ------- | --------------------------------- |
+| `join`  | `v`, `roomId` (later: `sinceSeq`) |
+| `leave` | `v`, `roomId`                     |
+| `emit`  | `v`, `roomId`, `type`, `data`     |
+
+Server to client:
+
+| kind     | fields                                             |
+| -------- | -------------------------------------------------- |
+| `event`  | `v`, `roomId`, `seq`, `ts`, `type`, `data`         |
+| `joined` | `v`, `roomId`, `seq` (last seq issued in the room) |
+| `left`   | `v`, `roomId`                                      |
+| `error`  | `v`, `code`, `message`, `roomId?`                  |
+
+- `v` is the protocol version. A breaking change bumps it.
+- `roomId` is 1 to 128 characters from `[A-Za-z0-9_.:-]`, safe to use as a Redis key or
+  broker subject without escaping.
+- `seq` is a per-room integer assigned by whichever node owns the room. It starts at 1 and
+  increases by exactly 1 per event.
+- `ts` is server time in epoch milliseconds at sequencing. It is informational and never used
+  for ordering.
+- Payloads (`data`) are validated against the event's schema on the server, and again on the
+  client, so a compromised or buggy peer cannot inject malformed data into application code.
+
+### Ordering and replay
+
+- The room owner is the only writer of `seq` for that room. In a single process this is the
+  in-memory `RoomRegistry`. Ordering is therefore the order in which the owner accepts emits.
+- Each room keeps a bounded ring buffer of its last N encoded frames (default target: 1,000
+  events or 60 seconds, whichever is smaller). Frames are stored already encoded so replay
+  costs no re-serialization.
+- On reconnect the client sends `join` with `sinceSeq` (the highest seq it has seen). If the
+  buffer still holds `sinceSeq + 1`, the server replays from there and then streams live
+  events. If not, it answers with a `replay_unavailable` error and the client resyncs through
+  an application-defined snapshot.
+- Clients drop any event with `seq <= lastSeq` (duplicates after replay) and treat
+  `seq > lastSeq + 1` as a gap that triggers replay.
+- Rooms keep their counter and buffer for a grace period after the last member leaves, so a
+  room that empties during a network blip does not restart at 1.
+
+### Back-pressure
+
+- The server checks each socket's `bufferedAmount` before sending. Above a high-water mark the
+  connection is considered slow.
+- Each event type declares a delivery policy in the schema definition:
+  - `must-deliver` (default): slow consumers are disconnected with a specific close code and
+    recover through replay. This bounds memory per connection.
+  - `latest-wins`: only the newest pending frame of that type is kept per connection, which
+    suits scoreboards, poll results and cursors.
+  - `drop`: frames are skipped while the connection is slow, for ephemeral reactions.
+- Incoming frames are capped by `maxPayloadBytes` at the `ws` layer, and emits per connection
+  will be rate limited.
+
+### Moderation
+
+Events whose type is marked `moderated` are not sequenced on emit. They enter a per-room queue
+visible to moderator connections. Approval sequences and fans them out like any other event,
+so ordering reflects the approval order, which is what audiences actually see.
+
+### Scaling path
+
+1. **One Node process.** Rooms, sequencing and replay buffers are in memory. Expected to handle
+   tens of thousands of connections. The week 8 load test will put a real number here.
+2. **Several Node processes with Redis pub/sub.** Clients connect to any node behind a load
+   balancer. Fan-out goes through a Redis channel per room. Sequencing must stay single-writer:
+   either each room has an owner node (consistent hashing on `roomId`) or `seq` comes from
+   `INCR` on a Redis key. Replay buffers live in Redis (`XADD` with `MAXLEN`, or a capped list).
+3. **A broker (NATS JetStream or Kafka).** Rooms map to subjects or partitions keyed by
+   `roomId`, which gives per-room ordering from the broker itself. Replay comes from broker
+   retention, and nodes become stateless gateways.
+
+The server talks to an `Adapter` interface (publish, subscribe, next seq, read range) so
+application code is identical at every stage.
+
+## Consequences
+
+- JSON is easy to debug and good enough for v0. Its size and parse cost are the first thing
+  to measure in the load test; the codec is isolated so a binary format can be added.
+- Validating on both ends costs CPU per frame. This is deliberate. It will be measured, and
+  trusted server-to-server paths may skip re-validation.
+- Single-writer sequencing caps throughput per room at what one owner can sequence. Live
+  events have many rooms rather than one giant room, so this is the right trade.
+
+## Open questions
+
+- Owner-per-room versus Redis `INCR` for sequencing in stage 2. Decide in week 9 with data.
+- Should the client expose an async iterator API alongside `on`?
+- How should authorization hook into `join` and `emit`: a server callback, or signed room
+  tokens that the server verifies?
+- What is the right default replay window for mobile clients on flaky networks?
+- NATS JetStream or Kafka for stage 3? NATS is lighter to run; Kafka is more common in larger
+  organizations.

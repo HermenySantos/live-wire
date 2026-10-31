@@ -1,0 +1,14 @@
+{
+  "name": "@live-wire/core",
+  "version": "0.0.0",
+  "description": "Schema helpers, message envelope and codec shared by the live-wire server and client.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "zod": "^4.1.0"
+  }
+}

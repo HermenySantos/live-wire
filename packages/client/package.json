@@ -1,0 +1,17 @@
+{
+  "name": "@live-wire/client",
+  "version": "0.0.0",
+  "description": "Typed browser client for live-wire: typed on and emit, room joins, sequence tracking.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@live-wire/core": "workspace:*"
+  },
+  "devDependencies": {
+    "zod": "^4.1.0"
+  }
+}

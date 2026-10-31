@@ -1,0 +1,20 @@
+{
+  "name": "@live-wire/server",
+  "version": "0.0.0",
+  "description": "Minimal typed WebSocket server for live-wire: rooms, join and leave, sequenced broadcast.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@live-wire/core": "workspace:*",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@live-wire/client": "workspace:*",
+    "@types/ws": "^8.18.0",
+    "zod": "^4.1.0"
+  }
+}
