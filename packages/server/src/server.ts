@@ -26,6 +26,10 @@ export interface LiveWireServerOptions<E extends EventMap> {
   readonly maxPayloadBytes?: number;
   /** Maximum rooms a single connection may join. Defaults to 32. */
   readonly maxRoomsPerConnection?: number;
+  /** Event frames each room keeps for replay on rejoin. Defaults to 1,000. */
+  readonly replayBufferSize?: number;
+  /** How long an emptied room keeps its seq and replay buffer, in ms. Defaults to 30 seconds. */
+  readonly roomGraceMs?: number;
   /** Clock used for envelope timestamps. Injectable for tests. */
   readonly now?: () => number;
 }
@@ -45,17 +49,22 @@ interface Connection {
   readonly rooms: Set<string>;
 }
 
-function send(socket: WebSocket, message: RawServerMessage): void {
+function sendFrame(socket: WebSocket, frame: string): void {
   // TODO(back-pressure, week 4): check socket.bufferedAmount against a high-water mark
   // and apply the policy from ADR 0001 (drop, coalesce or disconnect slow consumers).
-  if (socket.readyState === socket.OPEN) socket.send(encode(message));
+  if (socket.readyState === socket.OPEN) socket.send(frame);
+}
+
+function send(socket: WebSocket, message: RawServerMessage): void {
+  sendFrame(socket, encode(message));
 }
 
 /**
  * Start a live-wire server. Resolves once it is listening.
  *
- * Scope today: rooms, join and leave, validated emits, per-room sequenced fan-out.
- * Replay, back-pressure, moderation and horizontal scaling are tracked in ROADMAP.md.
+ * Scope today: rooms, join and leave, validated emits, per-room sequenced fan-out and
+ * replay on rejoin. Back-pressure, moderation and horizontal scaling are tracked in
+ * ROADMAP.md.
  */
 export async function createLiveWireServer<E extends EventMap>(
   options: LiveWireServerOptions<E>,
@@ -64,10 +73,12 @@ export async function createLiveWireServer<E extends EventMap>(
     events,
     maxPayloadBytes = 64 * 1024,
     maxRoomsPerConnection = 32,
+    replayBufferSize = 1000,
+    roomGraceMs = 30_000,
     now = Date.now,
   } = options;
 
-  const rooms = new RoomRegistry<Connection>();
+  const rooms = new RoomRegistry<Connection>({ replayBufferSize, graceMs: roomGraceMs });
 
   const wss = options.server
     ? new WebSocketServer({
@@ -95,7 +106,7 @@ export async function createLiveWireServer<E extends EventMap>(
       type,
       data,
     });
-    // TODO(replay, week 1): append `frame` to the room's bounded replay buffer here.
+    room.replay.push(seq, frame);
     for (const member of room.members) {
       if (member.socket.readyState === member.socket.OPEN) member.socket.send(frame);
     }
@@ -140,8 +151,22 @@ export async function createLiveWireServer<E extends EventMap>(
           }
           const room = rooms.join(message.roomId, connection);
           connection.rooms.add(message.roomId);
-          // TODO(replay, week 1): accept `sinceSeq` on join and replay missed events.
+          // ADR 0001: `joined` always comes first, then the replay or `replay_unavailable`.
+          // All of it is sent synchronously, so no live event can land in the middle.
           send(socket, { v: PROTOCOL_VERSION, kind: "joined", roomId: room.id, seq: room.seq });
+          if (message.sinceSeq === undefined) return;
+          const missed = room.replay.since(message.sinceSeq);
+          if (missed === undefined) {
+            send(socket, {
+              v: PROTOCOL_VERSION,
+              kind: "error",
+              code: "replay_unavailable",
+              message: `Events after seq ${message.sinceSeq} cannot be replayed; resync from a snapshot`,
+              roomId: room.id,
+            });
+            return;
+          }
+          for (const frame of missed) sendFrame(socket, frame);
           return;
         }
         case "leave": {
@@ -197,6 +222,7 @@ export async function createLiveWireServer<E extends EventMap>(
     },
     close() {
       return new Promise<void>((resolve, reject) => {
+        rooms.clear();
         for (const client of wss.clients) client.terminate();
         wss.close((error) => (error ? reject(error) : resolve()));
       });
