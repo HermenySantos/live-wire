@@ -7,8 +7,8 @@
 Zod. The server and the browser both get full type safety and runtime validation, with no
 hand-written message types and no drift between the two ends of the wire.
 
-> **Status: early.** Started November 2026. The core, a minimal server and a typed client work
-> today. Replay, back-pressure, moderation and horizontal scaling are on the
+> **Status: early.** Roadmap started 14 December 2026. The core, a minimal server and a typed
+> client work today. Replay, back-pressure, moderation and horizontal scaling are on the
 > [roadmap](./ROADMAP.md). APIs will change before 0.1.
 
 ## Why
@@ -120,8 +120,8 @@ ordering, replay and back-pressure, is in
 - [x] Shared Zod schema with `defineEvents`, typed envelope, validated codec
 - [x] Rooms with join and leave, per-room sequence numbers, fan-out
 - [x] Typed browser client with `on` and `emit`
-- [ ] Reconnect with jittered backoff and automatic re-join
 - [ ] Replay from a bounded per-room buffer using `sinceSeq`
+- [ ] Reconnect with jittered backoff and automatic re-join
 - [ ] Back-pressure: high-water marks and slow-consumer policy
 - [ ] Approve-before-broadcast moderation queue
 - [ ] Load-test harness: many rooms going live at once, latency percentiles

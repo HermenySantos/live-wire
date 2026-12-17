@@ -46,7 +46,7 @@ interface Connection {
 }
 
 function send(socket: WebSocket, message: RawServerMessage): void {
-  // TODO(back-pressure, week 6): check socket.bufferedAmount against a high-water mark
+  // TODO(back-pressure, week 4): check socket.bufferedAmount against a high-water mark
   // and apply the policy from ADR 0001 (drop, coalesce or disconnect slow consumers).
   if (socket.readyState === socket.OPEN) socket.send(encode(message));
 }
@@ -95,7 +95,7 @@ export async function createLiveWireServer<E extends EventMap>(
       type,
       data,
     });
-    // TODO(replay, week 4): append `frame` to the room's bounded replay buffer here.
+    // TODO(replay, week 1): append `frame` to the room's bounded replay buffer here.
     for (const member of room.members) {
       if (member.socket.readyState === member.socket.OPEN) member.socket.send(frame);
     }
@@ -140,7 +140,7 @@ export async function createLiveWireServer<E extends EventMap>(
           }
           const room = rooms.join(message.roomId, connection);
           connection.rooms.add(message.roomId);
-          // TODO(replay, week 4): accept `sinceSeq` on join and replay missed events.
+          // TODO(replay, week 1): accept `sinceSeq` on join and replay missed events.
           send(socket, { v: PROTOCOL_VERSION, kind: "joined", roomId: room.id, seq: room.seq });
           return;
         }

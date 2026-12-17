@@ -111,7 +111,7 @@ export function createLiveWireClient<E extends EventMap>(
 
   function dispatch(envelope: EventEnvelope<E>): void {
     const previous = seqByRoom.get(envelope.roomId) ?? 0;
-    // TODO(replay, week 4): if envelope.seq > previous + 1 there is a gap; request
+    // TODO(replay, week 1): if envelope.seq > previous + 1 there is a gap; request
     // a replay instead of delivering out of order. Duplicates are dropped already.
     if (envelope.seq <= previous) return;
     seqByRoom.set(envelope.roomId, envelope.seq);

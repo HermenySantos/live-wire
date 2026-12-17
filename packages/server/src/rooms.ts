@@ -33,7 +33,7 @@ export class RoomRegistry<C> {
     const room = this.#rooms.get(roomId);
     if (!room) return false;
     const removed = room.members.delete(client);
-    // TODO(replay, week 4): keep the seq counter and replay buffer alive for a grace
+    // TODO(replay, week 1): keep the seq counter and replay buffer alive for a grace
     // period after the room empties, so a reconnecting client does not see seq reset.
     if (room.members.size === 0) this.#rooms.delete(roomId);
     return removed;
