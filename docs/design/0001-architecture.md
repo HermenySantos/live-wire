@@ -39,11 +39,11 @@ Every frame is a versioned JSON object, validated with Zod on receipt.
 
 Client to server:
 
-| kind    | fields                            |
-| ------- | --------------------------------- |
-| `join`  | `v`, `roomId` (later: `sinceSeq`) |
-| `leave` | `v`, `roomId`                     |
-| `emit`  | `v`, `roomId`, `type`, `data`     |
+| kind    | fields                        |
+| ------- | ----------------------------- |
+| `join`  | `v`, `roomId`, `sinceSeq?`    |
+| `leave` | `v`, `roomId`                 |
+| `emit`  | `v`, `roomId`, `type`, `data` |
 
 Server to client:
 
@@ -70,11 +70,16 @@ Server to client:
   in-memory `RoomRegistry`. Ordering is therefore the order in which the owner accepts emits.
 - Each room keeps a bounded ring buffer of its last N encoded frames (default target: 1,000
   events or 60 seconds, whichever is smaller). Frames are stored already encoded so replay
-  costs no re-serialization.
-- On reconnect the client sends `join` with `sinceSeq` (the highest seq it has seen). If the
-  buffer still holds `sinceSeq + 1`, the server replays from there and then streams live
-  events. If not, it answers with a `replay_unavailable` error and the client resyncs through
-  an application-defined snapshot.
+  costs no re-serialization. The first version bounds the buffer by count only (default
+  1,000). The time bound waits for real rejoin-gap numbers from the week 8 load test.
+- On reconnect the client sends `join` with `sinceSeq`, the highest seq it has seen (0 if
+  none). The join always succeeds: the server sends `joined` with the room's current seq
+  first. If `sinceSeq` equals that seq, there is nothing to replay. If the buffer still holds
+  `sinceSeq + 1`, the server replays from there in order, then streams live events. Otherwise
+  (the frames have left the buffer, or `sinceSeq` is ahead of the room, for example after a
+  restart) it sends a `replay_unavailable` error and then live events, with no partial
+  replay. The client resyncs through an application-defined snapshot at least as fresh as
+  `joined.seq`.
 - Clients drop any event with `seq <= lastSeq` (duplicates after replay) and treat
   `seq > lastSeq + 1` as a gap that triggers replay.
 - Rooms keep their counter and buffer for a grace period after the last member leaves, so a
