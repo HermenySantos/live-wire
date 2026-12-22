@@ -60,6 +60,17 @@ describe("defineEvents", () => {
     expect(events.delivery("vote")).toBe("must-deliver");
   });
 
+  it("moderates only the events that ask for it", () => {
+    const withModeration = defineEvents(
+      { question: z.string(), vote: z.string(), score: z.number() },
+      { question: { moderated: true }, score: { delivery: "latest-wins" } },
+    );
+    expect(withModeration.moderated("question")).toBe(true);
+    expect(withModeration.delivery("question")).toBe("must-deliver");
+    expect(withModeration.moderated("vote")).toBe(false);
+    expect(withModeration.moderated("score")).toBe(false);
+  });
+
   it("rejects options for unknown events and unknown policies at compile time", () => {
     const schemas = { score: z.number() };
     // @ts-expect-error "scores" is not an event
