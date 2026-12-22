@@ -21,6 +21,7 @@ export { describeIssues } from "./issues.ts";
 export {
   CLOSE_FRAME_TOO_LARGE,
   CLOSE_SLOW_CONSUMER,
+  CLOSE_TRY_AGAIN_LATER,
   CLOSE_UNSUPPORTED_VERSION,
   type ClientMessage,
   clientMessageSchema,

@@ -6,13 +6,16 @@ Conventions for working on live-wire with Claude Code. Read this before changing
 
 A TypeScript toolkit for real-time live events. One Zod schema (`defineEvents`) types and
 validates every WebSocket event on both server and client. See `README.md`, `ROADMAP.md` and
-`docs/design/0001-architecture.md` (the source of truth for protocol decisions).
+`docs/design/0001-architecture.md` (the source of truth for protocol decisions). Running on
+several servers is in `docs/design/0002-redis.md`.
 
 ## Layout
 
 - `packages/core`: schema helpers, envelope (`protocol.ts`), codec. No runtime dependencies
   beyond `zod`. Must run in browsers and Node.
 - `packages/server`: Node server on `ws`. Rooms, sequencing, fan-out.
+- `packages/redis`: adapter that shares rooms between server processes. Its tests need
+  `redis-server` on the PATH and are skipped without it, except in CI.
 - `packages/client`: browser-first client. Uses the WHATWG WebSocket API only, never `ws`
   directly (tests inject `ws`).
 - `packages/loadtest`: load-test harness, not published. Results are in `docs/load-test.md`.

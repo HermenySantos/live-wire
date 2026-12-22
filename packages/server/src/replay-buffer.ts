@@ -6,17 +6,24 @@ export class ReplayBuffer {
   readonly #times: number[] = [];
   /** Once the buffer is full, the slot of the oldest frame, which the next push overwrites. */
   #next = 0;
-  #lastSeq = 0;
+  #lastSeq: number;
 
-  constructor(capacity: number) {
+  /** `lastSeq` is the seq before the first frame that will be pushed. */
+  constructor(capacity: number, lastSeq = 0) {
     if (!Number.isInteger(capacity) || capacity < 1) {
       throw new RangeError(`Replay buffer capacity must be a positive integer, got ${capacity}`);
     }
     this.#capacity = capacity;
+    this.#lastSeq = lastSeq;
   }
 
   get size(): number {
     return this.#frames.length;
+  }
+
+  /** Seq of the newest frame pushed, or the one that the buffer started after. */
+  get lastSeq(): number {
+    return this.#lastSeq;
   }
 
   /** Seq of the oldest frame held, or undefined while empty. */

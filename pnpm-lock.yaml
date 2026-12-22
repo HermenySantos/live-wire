@@ -98,6 +98,9 @@ importers:
       '@live-wire/core':
         specifier: workspace:*
         version: link:../core
+      '@live-wire/redis':
+        specifier: workspace:*
+        version: link:../redis
       '@live-wire/server':
         specifier: workspace:*
         version: link:../server
@@ -114,6 +117,31 @@ importers:
       '@types/ws':
         specifier: ^8.18.0
         version: 8.18.2
+
+  packages/redis:
+    dependencies:
+      '@live-wire/core':
+        specifier: workspace:*
+        version: link:../core
+      '@live-wire/server':
+        specifier: workspace:*
+        version: link:../server
+      '@redis/client':
+        specifier: ^6.4.0
+        version: 6.4.0
+      zod:
+        specifier: ^4.1.0
+        version: 4.6.7
+    devDependencies:
+      '@live-wire/client':
+        specifier: workspace:*
+        version: link:../client
+      '@types/ws':
+        specifier: ^8.18.0
+        version: 8.18.2
+      ws:
+        specifier: ^8.18.0
+        version: 8.22.1
 
   packages/server:
     dependencies:
@@ -366,6 +394,18 @@ packages:
 
   '@oxc-project/types@0.156.0':
     resolution: {integrity: sha512-1Duyg48TdJNdyhEB8Xn1L36bT9Pv6GUtlKjHxOys8xkaF/rQq3XJE+bAurSK/AgIz5mGFsb77cn9Pb20+WCScw==}
+
+  '@redis/client@6.4.0':
+    resolution: {integrity: sha512-XEFSX0W1BUVFwtWC41vk5P/U5CqvacBWypFbmYHdF1gJeIYWWmEzsM2R5mPb+65SdODFQk7xuuMPFP6s1t9nhw==}
+    engines: {node: '>= 20.0.0'}
+    peerDependencies:
+      '@node-rs/xxhash': ^1.1.0
+      '@opentelemetry/api': '>=1 <2'
+    peerDependenciesMeta:
+      '@node-rs/xxhash':
+        optional: true
+      '@opentelemetry/api':
+        optional: true
 
   '@rolldown/binding-android-arm-eabi@1.2.16':
     resolution: {integrity: sha512-ia3DwAs0OsMGS7+IConptSiyk9pEXkOx/AbJ2n/lAGxH3QkWQus1t8d7gnAT38FCU2sQu8lUbeR6AiZFv4JxaA==}
@@ -940,6 +980,8 @@ snapshots:
   '@jridgewell/sourcemap-codec@1.6.0': {}
 
   '@oxc-project/types@0.156.0': {}
+
+  '@redis/client@6.4.0': {}
 
   '@rolldown/binding-android-arm-eabi@1.2.16':
     optional: true

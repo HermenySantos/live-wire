@@ -11,6 +11,9 @@ pnpm install
 pnpm check   # typecheck + lint + test, the same as CI
 ```
 
+The tests of `packages/redis` need `redis-server` (`brew install redis` or
+`apt install redis-server`). They start their own, and are skipped if it is not installed.
+
 ## Guidelines
 
 - Open an issue before a large change so we can agree on the approach.

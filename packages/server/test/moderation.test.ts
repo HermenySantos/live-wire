@@ -96,7 +96,7 @@ describe("moderation", () => {
     await expect.poll(mod.waiting).toEqual(["spam"]);
     mod.client.reject("r", mod.find("spam"));
     await expect.poll(mod.waiting).toEqual([]);
-    expect(server.broadcast("r", "cheer", { text: "next" })).toBe(1);
+    expect(await server.broadcast("r", "cheer", { text: "next" })).toBe(1);
     await expect.poll(() => ann.heard).toEqual(["1:next"]);
     expect(ann.errors).toEqual([]);
   });
@@ -232,7 +232,7 @@ describe("moderation", () => {
       now: () => time,
       onModeration: ({ submittedBy, ...record }) => {
         const decidedBy = "decidedBy" in record ? record.decidedBy.url : undefined;
-        log.push({ ...record, submittedBy: submittedBy.url, decidedBy });
+        log.push({ ...record, submittedBy: submittedBy?.url, decidedBy });
       },
     });
     const [ann, mod] = [await join("ann"), await join("mod")];
@@ -283,7 +283,7 @@ describe("moderation", () => {
   it("lets the server broadcast a moderated event directly", async () => {
     await start();
     const ann = await join("ann");
-    expect(server.broadcast("r", "question", { text: "from the host" })).toBe(1);
+    expect(await server.broadcast("r", "question", { text: "from the host" })).toBe(1);
     await expect.poll(() => ann.heard).toEqual(["1:from the host"]);
   });
 });

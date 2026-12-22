@@ -232,10 +232,12 @@ describe("Outbox following a moderation queue", () => {
 
   function setupQueue(count: number) {
     const context = setup();
-    const queue = new ModerationQueue("r", 1000);
+    const queue = new ModerationQueue("r");
     const add = (n: number) => {
-      const item = queue.add({ type: "chat", data: n, ts: 0, submittedBy });
-      if (!item) throw new Error("the queue is full");
+      const id = `id-${n}`;
+      queue.add({ id, type: "chat", data: n, ts: 0, submittedBy }, n + 1);
+      const item = queue.get(id);
+      if (!item) throw new Error("it was not added");
       return item;
     };
     const items = Array.from({ length: count }, (_, n) => add(n));

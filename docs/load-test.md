@@ -1,7 +1,8 @@
-# Load test: one Node process
+# Load test
 
 Baseline for week 8 of the [roadmap](../ROADMAP.md), measured on 22 December 2026 with
-[`packages/loadtest`](../packages/loadtest). It covers one server process.
+[`packages/loadtest`](../packages/loadtest). Everything up to the last section covers one server
+process. [Several processes with Redis](#several-processes-with-redis) is from week 9.
 
 ## Setup, and what it cannot show
 
@@ -155,6 +156,51 @@ _Not settled:_ how common it is that everyone leaves at once for more than 20 se
 makes this look worse than it is. When a phone loses its signal, the server does not notice at
 first, and the room counts as occupied until it does.
 
+## Several processes with Redis
+
+Measured later on the same day, on a VM of the same size that turned out to be faster. **Compare
+these numbers with each other and not with the ones above.** Three server processes, Redis 7.0 and
+three client processes shared the 4 cores. 5,000 clients in 100 rooms, every room spread over all
+servers, 6 seconds per run:
+
+| servers       | deliveries per second, asked | done             | fan-out p50   | p99         |
+| ------------- | ---------------------------- | ---------------- | ------------- | ----------- |
+| 1, no Redis   | 25,000                       | 25,000           | 0.6 ms        | 13 ms       |
+| 1, with Redis | 25,000                       | 25,000           | 0.8 ms        | 6 ms        |
+| 3, with Redis | 25,000                       | 25,000           | 1.5 ms        | 6 ms        |
+| 1, no Redis   | 45,000                       | 45,000           | 0.6 ms        | 7 ms        |
+| 1, with Redis | 45,000                       | 45,000           | 3.5 ms        | 63 ms       |
+| 3, with Redis | 45,000                       | 45,000           | 1.5 ms        | 12 ms       |
+| 1, no Redis   | 70,000 (2 runs)              | 49,000 to 50,000 | over a second | over 2 s    |
+| 3, with Redis | 70,000 (2 runs)              | 70,000           | 1.9 to 2.5 ms | 28 to 59 ms |
+| 3, with Redis | 90,000                       | 90,000           | 15 ms         | 96 ms       |
+
+- **Three processes sent 90,000 per second where one stops at 50,000.** No event was lost.
+- **The limit of three was not found.** At 90,000 the busiest client process was at 86% and all 4
+  cores were in use, so the machine was the limit. More servers need more machines to measure.
+- Going through Redis adds about 1 ms or less on one machine. Between machines, add the network's
+  round trip.
+- p99 moves a lot between runs of 6 seconds, so do not read much into differences of 10 ms.
+
+### How many events Redis can put in order
+
+Three servers broadcast as fast as they could, to rooms without members:
+
+| rooms | waiting per server | events per second | wait for a seq, p50 | p99    | Redis CPU per event |
+| ----- | ------------------ | ----------------- | ------------------- | ------ | ------------------- |
+| 1     | 50                 | 79,000            | 1.8 ms              | 5.2 ms | 12 us               |
+| 100   | 50                 | 72,000            | 2.0 ms              | 5.3 ms | 13 us               |
+| 1     | 1                  | 33,000            | 0.1 ms              | 0.2 ms | 29 us               |
+
+- **One Redis core puts about 70,000 events per second in order**, for all rooms together. It does not
+  matter how they are spread over rooms.
+- An event costs Redis less than one delivery costs a server (about 20 us), and most events are
+  delivered to many clients. In the runs above Redis never used more than 9% of a core. This is why
+  [ADR 0002](./design/0002-redis.md) lets Redis do the counting.
+
+_Not measured:_ servers and Redis on separate machines, which is how this would really run, and a
+Redis that is also busy with something else.
+
 ## Run it again
 
 ```sh
@@ -166,6 +212,10 @@ pnpm loadtest rejoin                                             # and --outages
 pnpm loadtest rejoin --per-second 50 --sizes 20 --rooms 4 --outages 5,15
 pnpm loadtest rejoin --per-second 40 --sizes 50 --rooms 10 --outages 15
 pnpm loadtest buffers                                            # and --bytes 1000
+
+# With redis-server installed. --per-second 5, 9, 14, 18, and --adapter redis for one server
+pnpm loadtest go-live --servers 3 --client-processes 3 --backlog 4096 --seconds 6 --per-second 14
+pnpm loadtest sequencing                                         # and --rooms 100, --in-flight 1
 ```
 
 The runs with small kernel buffers were made after `sysctl -w net.ipv4.tcp_wmem="4096 16384 131072"`

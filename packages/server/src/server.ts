@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import type { Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
+  CLOSE_TRY_AGAIN_LATER,
   CLOSE_UNSUPPORTED_VERSION,
   decodeClientMessage,
   type EmitMessage,
@@ -8,7 +10,6 @@ import {
   type EventMap,
   type EventName,
   type EventRegistry,
-  encode,
   NO_COMMON_VERSION,
   PROTOCOL_VERSION,
   type RawClientMessage,
@@ -17,6 +18,7 @@ import {
   selectSubprotocol,
 } from "@live-wire/core";
 import { type RawData, WebSocketServer } from "ws";
+import type { AdapterFactory, Submission } from "./adapter.ts";
 import {
   ask,
   type EmitAttempt,
@@ -27,9 +29,9 @@ import {
   type ModerationStep,
 } from "./hooks.ts";
 import { Inbox } from "./inbox.ts";
-import type { PendingItem } from "./moderation-queue.ts";
+import { MemoryAdapter } from "./memory-adapter.ts";
 import { type DeliveryCounters, Outbox } from "./outbox.ts";
-import { RoomRegistry } from "./rooms.ts";
+import { type Room, RoomRegistry } from "./rooms.ts";
 
 /** What happened on one `join` with `sinceSeq`. Reported through `onRejoin`. */
 export interface RejoinReport {
@@ -81,7 +83,10 @@ export interface LiveWireServerOptions<E extends EventMap> {
   readonly maxRoomsPerConnection?: number;
   /** Event frames each room keeps for replay on rejoin. Defaults to 1,000. */
   readonly replayBufferSize?: number;
-  /** How long an emptied room keeps its seq and replay buffer, in ms. Defaults to 30 seconds. */
+  /**
+   * How long an emptied room keeps its seq, replay buffer and moderation queue, in ms. Defaults
+   * to 30 seconds. An adapter may keep them a little longer.
+   */
   readonly roomGraceMs?: number;
   /**
    * Bytes that may wait for one connection before it counts as slow and each event's
@@ -134,6 +139,18 @@ export interface LiveWireServerOptions<E extends EventMap> {
    * `console.error`. Do not throw from it.
    */
   readonly onHookError?: (error: unknown) => void;
+  /**
+   * Where rooms keep their order, replay buffer and moderation queue. Defaults to this process.
+   * To put a room's members on several servers, give all of them an adapter with shared state,
+   * such as `redisAdapter` from `@live-wire/redis`, and otherwise the same options.
+   */
+  readonly adapter?: AdapterFactory;
+  /**
+   * Called when the adapter cannot reach its shared state. Clients whose emit was lost are told
+   * `unavailable`, and clients that could not join are disconnected so that they try again.
+   * Defaults to `console.error`. Do not throw from it.
+   */
+  readonly onAdapterError?: (error: unknown) => void;
   /** Clock used for envelope timestamps. Injectable for tests. */
   readonly now?: () => number;
 }
@@ -159,16 +176,27 @@ export interface LiveWireServer<E extends EventMap> {
   /** The port actually bound (useful with `port: 0`). */
   readonly port: number;
   /**
-   * Sequence and broadcast an event from the server side. Returns the assigned seq. The server
-   * is trusted, so a `moderated` event goes out at once too.
+   * Sequence and broadcast an event from the server side. The server is trusted, so a
+   * `moderated` event goes out at once too. Throws a TypeError on an invalid payload.
+   *
+   * Resolves with the event's seq, or with 0 if the room does not exist on any server. The
+   * event is then not kept. Rejects if the adapter fails, which `onAdapterError` hears as well,
+   * so a call that is not awaited cannot stop the process.
    */
-  broadcast<K extends EventName<E>>(roomId: string, type: K, data: EventData<E, K>): number;
-  /** Number of connections currently in a room. */
+  broadcast<K extends EventName<E>>(
+    roomId: string,
+    type: K,
+    data: EventData<E, K>,
+  ): Promise<number>;
+  /** Number of connections currently in a room, on this server only. */
   roomSize(roomId: string): number;
   /** Reads every connection, so call it when scraping metrics and not per event. */
   metrics(): LiveWireMetrics;
   close(): Promise<void>;
 }
+
+type JoinMessage = Extract<RawClientMessage, { kind: "join" }>;
+type ModerateMessage = Extract<RawClientMessage, { kind: "moderate" }>;
 
 interface Connection {
   readonly outbox: Outbox;
@@ -179,8 +207,8 @@ interface Connection {
  * Start a live-wire server. Resolves once it is listening.
  *
  * Scope today: rooms, join and leave, validated emits, per-room sequenced fan-out, replay
- * on rejoin, back-pressure, authorization hooks and a moderation queue. Horizontal scaling is
- * tracked in ROADMAP.md.
+ * on rejoin, back-pressure, authorization hooks, a moderation queue, and adapters that share
+ * rooms between servers.
  */
 export async function createLiveWireServer<E extends EventMap>(
   options: LiveWireServerOptions<E>,
@@ -197,6 +225,8 @@ export async function createLiveWireServer<E extends EventMap>(
     onEmit,
     onModeration,
     onHookError = (error) => console.error("live-wire: a hook failed", error),
+    adapter: createAdapter = (context) => new MemoryAdapter(context),
+    onAdapterError = (error) => console.error("live-wire: the adapter failed", error),
     now = Date.now,
   } = options;
   // Zero or NaN would quietly turn a limit off: `ws` reads maxPayload 0 as "no limit".
@@ -218,11 +248,38 @@ export async function createLiveWireServer<E extends EventMap>(
     throw new TypeError(`"${moderated[0]}" is moderated, so onJoin has to name the moderators`);
   }
 
-  const rooms = new RoomRegistry<Connection>({
+  /** Set by `close`, after which failures of the adapter are expected. */
+  let closing = false;
+  const adapter = await createAdapter({
     replayBufferSize,
-    graceMs: roomGraceMs,
+    roomGraceMs,
     maxPendingPerRoom,
+    onError: (error) => {
+      if (!closing) onAdapterError(error);
+    },
   });
+  const rooms = new RoomRegistry<Connection>(adapter, (roomId, { members, moderators }) => ({
+    onEvent({ seq, type, frame }) {
+      // During a rolling deploy another server may know types that this one does not. They get
+      // the default policy.
+      const event = { roomId, seq, type, policy: events.delivery(type as EventName<E>), frame };
+      for (const member of members) member.outbox.deliver(event);
+    },
+    onPending() {
+      for (const moderator of moderators) moderator.outbox.continueFeeds();
+    },
+    onResolved(item) {
+      for (const moderator of moderators) moderator.outbox.resolve(roomId, item);
+    },
+    onReset() {
+      const room = rooms.get(roomId);
+      if (!room) return;
+      for (const member of members) {
+        sendJoined(member, room, moderators.has(member));
+        sendReplayUnavailable(member, roomId, "This server lost track of the room");
+      }
+    },
+  }));
   const connections = new Set<Connection>();
   const counters: DeliveryCounters = { dropped: 0, coalesced: 0, slowDisconnects: 0 };
 
@@ -245,19 +302,31 @@ export async function createLiveWireServer<E extends EventMap>(
         ...(options.path ? { path: options.path } : {}),
       });
 
-  function fanOut(roomId: string, type: EventName<E>, data: unknown): number {
-    const room = rooms.get(roomId);
-    if (!room) return 0;
-    const seq = rooms.nextSeq(room);
-    const ts = now();
-    const frame = encode({ v: PROTOCOL_VERSION, kind: "event", roomId, seq, ts, type, data });
-    room.replay.push(seq, frame, ts);
-    const event = { roomId, seq, type, policy: events.delivery(type), frame };
-    for (const member of room.members) member.outbox.deliver(event);
-    return seq;
+  /** Tell a member where the room stands. The first frame it gets about the room. */
+  function sendJoined({ outbox }: Connection, { view }: Room<Connection>, moderates: boolean) {
+    outbox.reset(view.id);
+    outbox.send({
+      v: PROTOCOL_VERSION,
+      kind: "joined",
+      roomId: view.id,
+      seq: view.seq,
+      epoch: view.epoch,
+      ...(moderates ? { moderator: true } : {}),
+    });
+    if (moderates) outbox.followQueue(view.id, view.queue);
   }
 
-  function report(roomId: string, item: PendingItem, at: number, step: ModerationStep): void {
+  function sendReplayUnavailable({ outbox }: Connection, roomId: string, reason: string): void {
+    outbox.send({
+      v: PROTOCOL_VERSION,
+      kind: "error",
+      code: "replay_unavailable",
+      message: `${reason}; resync from a snapshot`,
+      roomId,
+    });
+  }
+
+  function report(roomId: string, item: Submission, at: number, step: ModerationStep): void {
     if (!onModeration) return;
     const { id, type, data, submittedBy } = item;
     // `data` was matched to `type` when it was decoded, which TypeScript cannot follow here.
@@ -288,81 +357,117 @@ export async function createLiveWireServer<E extends EventMap>(
       connection.rooms.delete(roomId);
     }
 
-    function acceptJoin(
-      message: Extract<RawClientMessage, { kind: "join" }>,
-      role: "member" | "moderator",
-    ): void {
-      const room = rooms.join(message.roomId, connection, role);
-      connection.rooms.add(message.roomId);
-      // ADR 0001: `joined` always comes first, then the replay or `replay_unavailable`.
-      // Live events that arrive during the replay wait their turn in the room's buffer.
-      outbox.reset(room.id);
+    /** Answer a frame that failed because the adapter could not reach its shared state. */
+    function adapterFailed(error: unknown, roomId: string): void {
+      if (closing) return;
+      onAdapterError(error);
       send({
         v: PROTOCOL_VERSION,
-        kind: "joined",
-        roomId: room.id,
-        seq: room.seq,
-        epoch: room.epoch,
-        ...(role === "moderator" ? { moderator: true } : {}),
+        kind: "error",
+        code: "unavailable",
+        message: "The server cannot reach its shared state, so this may not have happened",
+        roomId,
       });
-      if (role === "moderator") outbox.followQueue(room.id, room.queue);
-      if (message.sinceSeq === undefined) return;
-      const missed = room.seq - message.sinceSeq;
+    }
+
+    async function join(message: JoinMessage, role: "member" | "moderator"): Promise<void> {
+      const { roomId, sinceSeq, epoch } = message;
+      let room: Room<Connection>;
+      try {
+        room = await rooms.open(roomId);
+      } catch (error) {
+        joinFailed(error);
+        return;
+      }
+      const { view } = room;
+      // The client may have been on a server that was a moment ahead of this one. Answering from
+      // here would then send it back in time, or make it resync for nothing.
+      const isAhead = sinceSeq !== undefined && sinceSeq > view.seq;
+      if (isAhead || (epoch !== undefined && epoch !== view.epoch)) {
+        try {
+          await adapter.refresh(roomId);
+        } catch (error) {
+          rooms.giveUp(roomId);
+          joinFailed(error);
+          return;
+        }
+      }
+      acceptJoin(message, room, role);
+    }
+
+    /**
+     * A temporary failure, so the client must not take it for a refusal. Closing makes it try
+     * again after a random wait, which is what it does for any lost connection.
+     */
+    function joinFailed(error: unknown): void {
+      if (closing) return;
+      onAdapterError(error);
+      socket.close(CLOSE_TRY_AGAIN_LATER, "try again later");
+    }
+
+    function acceptJoin(
+      { roomId, sinceSeq, epoch }: JoinMessage,
+      room: Room<Connection>,
+      role: "member" | "moderator",
+    ): void {
+      const { view } = room;
+      rooms.enter(roomId, connection, role);
+      connection.rooms.add(roomId);
+      // ADR 0001: `joined` always comes first, then the replay or `replay_unavailable`.
+      // Live events that arrive during the replay wait their turn in the room's buffer.
+      sendJoined(connection, room, role === "moderator");
+      if (sinceSeq === undefined) return;
+      const missed = view.seq - sinceSeq;
       // A seq from another epoch can fit this room's range by accident. Without an epoch
       // there is only the range to go by.
-      const epochChanged = message.epoch !== undefined && message.epoch !== room.epoch;
-      const canReplay = !epochChanged && room.replay.canReplayAfter(message.sinceSeq);
-      if (canReplay) {
-        outbox.replay(room.id, room.replay, message.sinceSeq);
-      } else {
-        send({
-          v: PROTOCOL_VERSION,
-          kind: "error",
-          code: "replay_unavailable",
-          message: `Events after seq ${message.sinceSeq} cannot be replayed; resync from a snapshot`,
-          roomId: room.id,
-        });
+      const epochChanged = epoch !== undefined && epoch !== view.epoch;
+      const canReplay = !epochChanged && view.replay.canReplayAfter(sinceSeq);
+      if (canReplay) outbox.replay(roomId, view.replay, sinceSeq);
+      else {
+        const reason = `Events after seq ${sinceSeq} cannot be replayed`;
+        sendReplayUnavailable(connection, roomId, reason);
       }
-      const missedSince = canReplay ? room.replay.timeOf(message.sinceSeq + 1) : undefined;
+      const missedSince = canReplay ? view.replay.timeOf(sinceSeq + 1) : undefined;
       options.onRejoin?.({
-        roomId: room.id,
-        sinceSeq: message.sinceSeq,
-        roomSeq: room.seq,
+        roomId,
+        sinceSeq,
+        roomSeq: view.seq,
         epochChanged,
         missed,
         missedForMs: missedSince === undefined ? undefined : now() - missedSince,
         outcome: canReplay ? "replayed" : "unavailable",
         replayed: canReplay ? missed : 0,
-        oldestSeq: room.replay.oldestSeq,
+        oldestSeq: view.replay.oldestSeq,
       });
     }
 
-    function acceptEmit(message: EmitMessage<E>): void {
-      const { roomId, type, data } = message;
-      if (events.moderated(type)) submit(roomId, type, data);
-      else fanOut(roomId, type, data);
+    /** Waits until the event has its seq, so this connection's next emit comes after it. */
+    async function acceptEmit({ roomId, type, data }: EmitMessage<E>): Promise<void> {
+      const event = { type, data, ts: now() };
+      try {
+        if (events.moderated(type)) await submit(roomId, { ...event, id: randomUUID() });
+        else await adapter.append(roomId, event);
+      } catch (error) {
+        adapterFailed(error, roomId);
+      }
     }
 
-    function submit(roomId: string, type: EventName<E>, data: unknown): void {
-      const room = rooms.get(roomId);
-      if (!room) return;
-      const item = room.queue.add({ type, data, ts: now(), submittedBy: request });
-      if (!item) {
-        send({
-          v: PROTOCOL_VERSION,
-          kind: "error",
-          code: "queue_full",
-          message: "Too many events are waiting for a moderator in this room",
-          roomId,
-        });
+    async function submit(roomId: string, event: Omit<Submission, "submittedBy">): Promise<void> {
+      const submission = { ...event, submittedBy: request };
+      if ((await adapter.submit(roomId, submission)) === "queued") {
+        report(roomId, submission, submission.ts, { action: "submitted" });
         return;
       }
-      report(roomId, item, item.ts, { action: "submitted" });
-      for (const moderator of room.moderators) moderator.outbox.continueFeeds();
+      send({
+        v: PROTOCOL_VERSION,
+        kind: "error",
+        code: "queue_full",
+        message: "Too many events are waiting for a moderator in this room",
+        roomId,
+      });
     }
 
-    function decide(message: Extract<RawClientMessage, { kind: "moderate" }>): void {
-      const { roomId, id, decision } = message;
+    async function decide({ roomId, id, decision }: ModerateMessage): Promise<void> {
       const refuse = (code: "moderate_forbidden" | "not_pending", reason: string) =>
         send({ v: PROTOCOL_VERSION, kind: "error", code, message: reason, roomId });
 
@@ -371,20 +476,23 @@ export async function createLiveWireServer<E extends EventMap>(
         refuse("moderate_forbidden", "Only a moderator of this room may do that");
         return;
       }
-      // Taking it out first means that of two moderators only one can decide.
-      const item = room.queue.take(id);
-      if (!item) {
-        refuse("not_pending", "This event has already been decided, or the queue was lost");
+      const item = room.view.queue.get(id);
+      const at = now();
+      let step: ModerationStep | undefined;
+      try {
+        // Another moderator may be faster, also on another server. The adapter lets only one win.
+        if (item && decision === "approve") {
+          const seq = await adapter.approve(roomId, item, at);
+          if (seq !== undefined) step = { action: "approved", decidedBy: request, seq };
+        } else if (item && (await adapter.reject(roomId, item))) {
+          step = { action: "rejected", decidedBy: request };
+        }
+      } catch (error) {
+        adapterFailed(error, roomId);
         return;
       }
-      if (decision === "approve") {
-        // The queue holds only what `submit` put in, so the type is one of this registry's.
-        const seq = fanOut(roomId, item.type as EventName<E>, item.data);
-        report(roomId, item, now(), { action: "approved", decidedBy: request, seq });
-      } else {
-        report(roomId, item, now(), { action: "rejected", decidedBy: request });
-      }
-      for (const moderator of room.moderators) moderator.outbox.resolve(roomId, item);
+      if (item && step) report(roomId, item, at, step);
+      else refuse("not_pending", "This event has already been decided, or the queue was lost");
     }
 
     function handleFrame(raw: RawData, isBinary: boolean): void | Promise<void> {
@@ -427,11 +535,11 @@ export async function createLiveWireServer<E extends EventMap>(
             });
             return;
           }
-          if (!onJoin) return acceptJoin(message, "member");
+          if (!onJoin) return join(message, "member");
           const { roomId } = message;
           return ask(onJoin, { request, roomId }, onHookError).then((verdict) => {
-            if (verdict === true) return acceptJoin(message, "member");
-            if (verdict === "moderator") return acceptJoin(message, "moderator");
+            if (verdict === true) return join(message, "member");
+            if (verdict === "moderator") return join(message, "moderator");
             // A member may be asking for a replay. A refusal then takes it out of the room, so
             // both ends agree that a refused client is not in it.
             if (connection.rooms.has(roomId)) removeFromRoom(roomId);
@@ -477,8 +585,7 @@ export async function createLiveWireServer<E extends EventMap>(
           });
         }
         case "moderate":
-          decide(message);
-          return;
+          return decide(message);
       }
     }
 
@@ -497,10 +604,15 @@ export async function createLiveWireServer<E extends EventMap>(
   });
 
   if (!options.server) {
-    await new Promise<void>((resolve, reject) => {
-      wss.once("listening", resolve);
-      wss.once("error", reject);
-    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        wss.once("listening", resolve);
+        wss.once("error", reject);
+      });
+    } catch (error) {
+      await adapter.close();
+      throw error;
+    }
   }
 
   const address = (options.server?.address() ?? wss.address()) as AddressInfo | string | null;
@@ -511,7 +623,11 @@ export async function createLiveWireServer<E extends EventMap>(
     broadcast(roomId, type, data) {
       const payload = events.parse(type, data);
       if (!payload.ok) throw new TypeError(`Invalid payload for "${type}": ${payload.message}`);
-      return fanOut(roomId, type, payload.data);
+      const appended = adapter.append(roomId, { type, data: payload.data, ts: now() });
+      appended.catch((error: unknown) => {
+        if (!closing) onAdapterError(error);
+      });
+      return appended;
     },
     roomSize(roomId) {
       return rooms.size(roomId);
@@ -533,12 +649,17 @@ export async function createLiveWireServer<E extends EventMap>(
         ...counters,
       };
     },
-    close() {
-      return new Promise<void>((resolve, reject) => {
-        rooms.clear();
-        for (const client of wss.clients) client.terminate();
-        wss.close((error) => (error ? reject(error) : resolve()));
-      });
+    async close() {
+      closing = true;
+      rooms.clear();
+      for (const client of wss.clients) client.terminate();
+      try {
+        await new Promise<void>((resolve, reject) => {
+          wss.close((error) => (error ? reject(error) : resolve()));
+        });
+      } finally {
+        await adapter.close();
+      }
     },
   };
 }

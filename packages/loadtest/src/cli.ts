@@ -6,6 +6,7 @@ import { buffers } from "./scenarios/buffers.ts";
 import { burst } from "./scenarios/burst.ts";
 import { goLive } from "./scenarios/go-live.ts";
 import { rejoin } from "./scenarios/rejoin.ts";
+import { sequencing } from "./scenarios/sequencing.ts";
 import { slowClients } from "./scenarios/slow-clients.ts";
 
 const flagOf = (option: string) => option.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
@@ -47,12 +48,15 @@ switch (name) {
   case "rejoin":
     await run(rejoin, args);
     break;
+  case "sequencing":
+    await run(sequencing, args);
+    break;
   case "buffers":
     await run(buffers, args);
     break;
   default:
     console.error(
-      "Usage: pnpm loadtest <go-live | slow-clients | burst | rejoin | buffers> [options]",
+      "Usage: pnpm loadtest <go-live | slow-clients | burst | rejoin | buffers | sequencing> [options]",
     );
     console.error("The options of each are listed in packages/loadtest/README.md");
     process.exitCode = 1;
