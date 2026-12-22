@@ -86,8 +86,8 @@ is for logs, and is kept short however bad the input was.
 | `too_many_rooms`      | a join over the limit per connection         | stays open |
 | `replay_unavailable`  | see Ordering and replay                      | stays open |
 
-- `roomId` is set whenever the server could read it, so an application can tell which room an
-  error is about. Emits have no id, so an error does not say which emit it answers.
+- `roomId` is set when the envelope was valid, so an application can tell which room an error
+  is about. Emits have no id, so an error does not say which emit it answers.
 - The client adds two codes of its own. `decode_failed` is a frame it could not read, with the
   decoder's code in `reason`. `frame_too_large` stands for close code 1009. The server cannot
   send an error frame there, because the rest of the connection is unreadable.
