@@ -93,9 +93,15 @@ is for logs, and is kept short however bad the input was.
 | `moderate_forbidden`  | a decision from someone who is no moderator  | stays open |
 | `not_pending`         | a decision on an event not in the queue      | stays open |
 | `replay_unavailable`  | see Ordering and replay                      | stays open |
+| `unavailable`         | the adapter's shared state is out of reach   | stays open |
 
 - `roomId` is set when the envelope was valid, so an application can tell which room an error
   is about. Emits have no id, so an error does not say which emit it answers.
+- `unavailable` answers an emit or a decision. It says "this may not have happened", because the
+  connection can break after the change was made. A join that fails in the same way gets no error
+  frame. The server closes the connection with the standard code 1013 (try again later), and the
+  client reconnects after a random wait, as after any drop. An error frame would need a second
+  retry timer in the client, and would tell older clients nothing.
 - The client adds two codes of its own. `decode_failed` is a frame it could not read, with the
   decoder's code in `reason`. `frame_too_large` stands for close code 1009. The server cannot
   send an error frame there, because the rest of the connection is unreadable.
@@ -223,8 +229,10 @@ replaces it, or that `ts` never goes backwards (it follows the server's clock).
   from 1, because the end of the old one may have been missed too and is gone. The cost is
   one resync per room for every client after a restart, including clients that had missed
   nothing. A `join` with `sinceSeq` and no `epoch` is checked by range only.
-- `event` and `skipped` do not carry the epoch: a room with members is never recreated, so
-  the epoch cannot change between two `joined` frames on one connection.
+- `event` and `skipped` do not carry the epoch, because it cannot change between two `joined`
+  frames on one connection. If a room is lost while it has members, which can happen when it is
+  shared between servers, the server sends each of them a new `joined` followed by
+  `replay_unavailable`, as if they had rejoined. Clients need no code for this.
 - Clients drop any event with `seq <= lastSeq` (duplicates after replay) and treat
   `seq > lastSeq + 1` as a gap that triggers replay: the client holds the event back and
   sends one `join` with `sinceSeq = lastSeq` on the same connection. The replay brings the
