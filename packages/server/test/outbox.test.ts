@@ -1,5 +1,9 @@
+import { IncomingMessage } from "node:http";
+import { Socket } from "node:net";
 import { CLOSE_SLOW_CONSUMER, type DeliveryPolicy } from "@live-wire/core";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import { ModerationQueue } from "../src/moderation-queue.ts";
 import { type DeliveryCounters, Outbox, type OutboxSocket } from "../src/outbox.ts";
 import { ReplayBuffer } from "../src/replay-buffer.ts";
 
@@ -220,5 +224,68 @@ describe("Outbox replay", () => {
       outbox.replay("r", replay, 0);
     }
     expect(socket.bufferedAmount).toBeLessThan(HIGH_WATER_MARK);
+  });
+});
+
+describe("Outbox following a moderation queue", () => {
+  const submittedBy = new IncomingMessage(new Socket());
+
+  function setupQueue(count: number) {
+    const context = setup();
+    const queue = new ModerationQueue("r", 1000);
+    const add = (n: number) => {
+      const item = queue.add({ type: "chat", data: n, ts: 0, submittedBy });
+      if (!item) throw new Error("the queue is full");
+      return item;
+    };
+    const items = Array.from({ length: count }, (_, n) => add(n));
+    /** The payloads of the pending frames since the last call, and the ids of resolved ones. */
+    const seen = () =>
+      z
+        .array(z.object({ kind: z.string(), id: z.string(), data: z.unknown().optional() }))
+        .parse(context.take())
+        .map(({ kind, id, data }) => (kind === "pending" ? data : id));
+    return { ...context, queue, items, add, seen };
+  }
+
+  it("sends a long queue in pieces, in order, and then what comes in later", () => {
+    const { socket, outbox, queue, add, seen } = setupQueue(50);
+    outbox.followQueue("r", queue);
+    expect(socket.bufferedAmount).toBeLessThan(HIGH_WATER_MARK);
+    add(50);
+    outbox.continueFeeds();
+    for (let i = 0; i < 30; i++) socket.drain();
+    add(51);
+    outbox.continueFeeds();
+    expect(seen()).toEqual(Array.from({ length: 52 }, (_, n) => n));
+  });
+
+  it("never mentions an event that was decided before this moderator got it", () => {
+    const { socket, outbox, queue, items, seen } = setupQueue(50);
+    outbox.followQueue("r", queue);
+    const [first, last] = [items[0], items[49]];
+    if (!first || !last) throw new Error("expected 50 items");
+    seen();
+    for (const item of [first, last]) {
+      queue.take(item.id);
+      outbox.resolve("r", item);
+    }
+    for (let i = 0; i < 30; i++) socket.drain();
+    const rest = seen();
+    expect(rest[0]).toBe(first.id);
+    expect(rest).not.toContain(last.id);
+    expect(rest.at(-1)).toBe(48);
+  });
+
+  it("stops when the moderator leaves the room", () => {
+    const { socket, outbox, queue, items, add, seen } = setupQueue(50);
+    outbox.followQueue("r", queue);
+    seen();
+    outbox.reset("r");
+    socket.drain();
+    add(50);
+    outbox.continueFeeds();
+    if (items[0]) outbox.resolve("r", items[0]);
+    expect(seen()).toEqual([]);
   });
 });
