@@ -23,6 +23,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.4",
     "@types/node": "^22.0.0",
+    "fast-check": "^4.11.1",
     "typescript": "~5.9.3",
     "vitest": "^4.1.12"
   }
