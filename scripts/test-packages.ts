@@ -53,10 +53,12 @@ try {
     "--no-audit",
     "--no-fund",
     ...tarballs.map((name) => `./${name}`),
+    "react@19",
     "ws@8",
     "zod@4",
     "typescript@5.9",
     "@types/node@22",
+    "@types/react@19",
     "@types/ws@8",
   );
 
