@@ -2,13 +2,51 @@
   "name": "@live-wire/core",
   "version": "0.0.0",
   "description": "Schema helpers, message envelope and codec shared by the live-wire server and client.",
+  "keywords": [
+    "websocket",
+    "realtime",
+    "typescript",
+    "live-wire",
+    "zod",
+    "schema"
+  ],
+  "homepage": "https://github.com/HermenySantos/live-wire/tree/main/packages/core#readme",
+  "bugs": "https://github.com/HermenySantos/live-wire/issues",
   "license": "MIT",
+  "author": "Hermenegildo Santos",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HermenySantos/live-wire.git",
+    "directory": "packages/core"
+  },
   "type": "module",
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts"
   },
-  "dependencies": {
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "pnpm build"
+  },
+  "peerDependencies": {
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
     "zod": "^4.1.0"
   }
 }

@@ -2,18 +2,56 @@
   "name": "@live-wire/server",
   "version": "0.0.0",
   "description": "Minimal typed WebSocket server for live-wire: rooms, join and leave, sequenced broadcast.",
+  "keywords": [
+    "websocket",
+    "realtime",
+    "typescript",
+    "live-wire",
+    "ws",
+    "rooms"
+  ],
+  "homepage": "https://github.com/HermenySantos/live-wire/tree/main/packages/server#readme",
+  "bugs": "https://github.com/HermenySantos/live-wire/issues",
   "license": "MIT",
+  "author": "Hermenegildo Santos",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HermenySantos/live-wire.git",
+    "directory": "packages/server"
+  },
   "type": "module",
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts"
   },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "pnpm build"
+  },
   "dependencies": {
-    "@live-wire/core": "workspace:*",
+    "@live-wire/core": "workspace:^",
     "ws": "^8.18.0"
   },
+  "peerDependencies": {
+    "zod": "^4.1.0"
+  },
   "devDependencies": {
-    "@live-wire/client": "workspace:*",
+    "@live-wire/client": "workspace:^",
     "@types/ws": "^8.18.0",
     "zod": "^4.1.0"
   }
