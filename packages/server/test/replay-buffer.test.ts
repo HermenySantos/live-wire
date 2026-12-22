@@ -8,27 +8,45 @@ function filled(capacity: number, count: number): ReplayBuffer {
 }
 
 describe("ReplayBuffer", () => {
-  it("returns the frames after sinceSeq, in order", () => {
-    expect(filled(5, 4).since(1)).toEqual(["frame-2", "frame-3", "frame-4"]);
+  it("returns a frame by seq", () => {
+    const buffer = filled(5, 4);
+    expect([1, 2, 3, 4].map((seq) => buffer.get(seq))).toEqual([
+      "frame-1",
+      "frame-2",
+      "frame-3",
+      "frame-4",
+    ]);
+    expect(buffer.get(5)).toBeUndefined();
   });
 
-  it("has nothing to replay for a caught-up client", () => {
-    expect(filled(5, 4).since(4)).toEqual([]);
-    expect(new ReplayBuffer(5).since(0)).toEqual([]);
+  it("can replay everything after a seq it still covers", () => {
+    expect(filled(5, 4).canReplayAfter(0)).toBe(true);
+  });
+
+  it("covers a caught-up client, which has nothing to replay", () => {
+    expect(filled(5, 4).canReplayAfter(4)).toBe(true);
+    expect(new ReplayBuffer(5).canReplayAfter(0)).toBe(true);
+    expect(new ReplayBuffer(5).get(1)).toBeUndefined();
   });
 
   it("never holds more than its capacity", () => {
     const buffer = filled(3, 10);
     expect(buffer.size).toBe(3);
     expect(buffer.oldestSeq).toBe(8);
-    expect(buffer.since(7)).toEqual(["frame-8", "frame-9", "frame-10"]);
+    expect([7, 8, 9, 10].map((seq) => buffer.get(seq))).toEqual([
+      undefined,
+      "frame-8",
+      "frame-9",
+      "frame-10",
+    ]);
   });
 
-  it("is unavailable once sinceSeq + 1 has been evicted", () => {
-    expect(filled(3, 10).since(6)).toBeUndefined();
+  it("cannot replay once the next frame has been evicted", () => {
+    expect(filled(3, 10).canReplayAfter(7)).toBe(true);
+    expect(filled(3, 10).canReplayAfter(6)).toBe(false);
   });
 
-  it("is unavailable when sinceSeq is ahead of the room", () => {
-    expect(filled(3, 2).since(5)).toBeUndefined();
+  it("cannot replay for a seq ahead of the room", () => {
+    expect(filled(3, 2).canReplayAfter(5)).toBe(false);
   });
 });

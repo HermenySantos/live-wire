@@ -12,6 +12,22 @@ export type EventData<E extends EventMap, K extends EventName<E>> = z.output<E[K
 /** The payload type a caller is allowed to send for one event (before defaults and transforms). */
 export type EventInput<E extends EventMap, K extends EventName<E>> = z.input<E[K]>;
 
+/**
+ * What the server does with an event when a connection is too slow to take it.
+ *
+ * - `must-deliver`: disconnect the slow client. It reconnects and replays what it missed.
+ * - `latest-wins`: hold only the newest event of this type and send it once the client
+ *   catches up. For state that replaces itself, such as scores and poll results.
+ * - `drop`: skip the event for that client. For ephemeral events, such as reactions.
+ */
+export type DeliveryPolicy = "must-deliver" | "latest-wins" | "drop";
+
+/** Settings for one event type, next to its schema. */
+export interface EventOptions {
+  /** Defaults to `must-deliver`. */
+  readonly delivery?: DeliveryPolicy;
+}
+
 export type PayloadResult<T> =
   | { readonly ok: true; readonly data: T }
   | { readonly ok: false; readonly message: string };
@@ -26,17 +42,26 @@ export interface EventRegistry<E extends EventMap> {
   readonly names: readonly EventName<E>[];
   has(type: string): type is EventName<E>;
   parse<K extends EventName<E>>(type: K, data: unknown): PayloadResult<EventData<E, K>>;
+  /** How the server treats this event for a slow connection. */
+  delivery(type: EventName<E>): DeliveryPolicy;
 }
 
 /**
- * Define the events an application can send over the wire.
+ * Define the events an application can send over the wire. The optional second argument
+ * sets options per event.
  *
  * @example
  * const events = defineEvents({
  *   vote: z.object({ optionId: z.string() }),
+ *   results: z.object({ total: z.number() }),
+ * }, {
+ *   results: { delivery: "latest-wins" },
  * });
  */
-export function defineEvents<const E extends EventMap>(schemas: E): EventRegistry<E> {
+export function defineEvents<const E extends EventMap>(
+  schemas: E,
+  options: { readonly [K in EventName<NoInfer<E>>]?: EventOptions } = {},
+): EventRegistry<E> {
   const names = Object.freeze(Object.keys(schemas)) as readonly EventName<E>[];
   if (names.length === 0) {
     throw new Error("defineEvents: at least one event is required");
@@ -58,6 +83,9 @@ export function defineEvents<const E extends EventMap>(schemas: E): EventRegistr
         return { ok: false, message: result.error.message };
       }
       return { ok: true, data: result.data as EventData<E, K> };
+    },
+    delivery(type: EventName<E>): DeliveryPolicy {
+      return options[type]?.delivery ?? "must-deliver";
     },
   });
 }

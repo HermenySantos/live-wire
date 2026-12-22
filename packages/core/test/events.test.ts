@@ -29,6 +29,25 @@ describe("defineEvents", () => {
     expect(() => defineEvents({})).toThrow(/at least one event/);
   });
 
+  it("delivers every event unless its options say otherwise", () => {
+    const withPolicies = defineEvents(
+      { chat: z.string(), score: z.number(), reaction: z.string() },
+      { score: { delivery: "latest-wins" }, reaction: { delivery: "drop" } },
+    );
+    expect(withPolicies.delivery("chat")).toBe("must-deliver");
+    expect(withPolicies.delivery("score")).toBe("latest-wins");
+    expect(withPolicies.delivery("reaction")).toBe("drop");
+    expect(events.delivery("vote")).toBe("must-deliver");
+  });
+
+  it("rejects options for unknown events and unknown policies at compile time", () => {
+    const schemas = { score: z.number() };
+    // @ts-expect-error "scores" is not an event
+    defineEvents(schemas, { scores: { delivery: "drop" } });
+    // @ts-expect-error "sometimes" is not a policy
+    defineEvents(schemas, { score: { delivery: "sometimes" } });
+  });
+
   it("infers payload types from the schema", () => {
     expectTypeOf<EventData<typeof events.schemas, "vote">>().toEqualTypeOf<{ optionId: string }>();
   });

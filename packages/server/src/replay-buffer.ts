@@ -36,16 +36,20 @@ export class ReplayBuffer {
     this.#lastSeq = seq;
   }
 
+  /** The frame for `seq`, or undefined if it was evicted or not issued yet. */
+  get(seq: number): string | undefined {
+    const oldestSeq = this.oldestSeq;
+    if (oldestSeq === undefined || seq < oldestSeq || seq > this.#lastSeq) return undefined;
+    // Until the buffer is full, #next is 0 and the oldest frame is in slot 0.
+    return this.#frames[(this.#next + seq - oldestSeq) % this.size];
+  }
+
   /**
-   * The frames after `sinceSeq`, oldest first. `[]` means the client is caught up.
-   * `undefined` means they cannot all be replayed: some were evicted, or `sinceSeq` is
-   * ahead of the room.
+   * True if every frame after `seq` is still held, including when there are none because
+   * the client is caught up. False if some were evicted, or `seq` is ahead of the room.
    */
-  since(sinceSeq: number): string[] | undefined {
-    const missed = this.#lastSeq - sinceSeq;
-    if (missed < 0 || missed > this.size) return undefined;
-    if (missed === 0) return [];
-    const oldestFirst = [...this.#frames.slice(this.#next), ...this.#frames.slice(0, this.#next)];
-    return oldestFirst.slice(-missed);
+  canReplayAfter(seq: number): boolean {
+    const missed = this.#lastSeq - seq;
+    return missed >= 0 && missed <= this.size;
   }
 }

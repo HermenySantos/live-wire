@@ -4,6 +4,12 @@ import type { EventData, EventMap, EventName } from "./events.ts";
 /** Wire protocol version. Bump on any breaking change to the envelope. */
 export const PROTOCOL_VERSION = 1;
 
+/**
+ * WebSocket close code for a client that could not keep up with `must-deliver` events. The
+ * client should reconnect and replay. 4000 to 4999 is the range left to applications.
+ */
+export const CLOSE_SLOW_CONSUMER = 4008;
+
 export const roomIdSchema = z
   .string()
   .min(1)
@@ -51,6 +57,17 @@ export const serverMessageSchema = z.discriminatedUnion("kind", [
   /** Sent after a join. `seq` is the last sequence number issued in the room. */
   z.object({ v: version, kind: z.literal("joined"), roomId: roomIdSchema, seq }),
   z.object({ v: version, kind: z.literal("left"), roomId: roomIdSchema }),
+  /**
+   * The server chose not to send this connection the events `fromSeq` to `toSeq` (both
+   * included), following their delivery policy. The hole in `seq` is not a loss.
+   */
+  z.object({
+    v: version,
+    kind: z.literal("skipped"),
+    roomId: roomIdSchema,
+    fromSeq: seq,
+    toSeq: seq,
+  }),
   z.object({
     v: version,
     kind: z.literal("error"),
@@ -94,5 +111,5 @@ export type ClientMessage<E extends EventMap> =
   | EmitMessage<E>;
 
 export type ServerMessage<E extends EventMap> =
-  | Extract<RawServerMessage, { kind: "joined" | "left" | "error" }>
+  | Extract<RawServerMessage, { kind: "joined" | "left" | "skipped" | "error" }>
   | EventEnvelope<E>;
