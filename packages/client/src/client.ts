@@ -1,6 +1,8 @@
 import {
+  clientMessageSchema,
   type DecodeError,
   decodeServerMessage,
+  describeIssues,
   type ErrorCode,
   type EventData,
   type EventEnvelope,
@@ -11,6 +13,7 @@ import {
   encode,
   PROTOCOL_VERSION,
   type RawClientMessage,
+  roomIdSchema,
   SUPPORTED_VERSIONS,
 } from "@live-wire/core";
 import type { BackoffOptions } from "./backoff.ts";
@@ -45,11 +48,13 @@ export type EventHandler<E extends EventMap, K extends EventName<E>> = (
 
 export interface LiveWireError {
   /**
-   * `decode_failed` is raised by this client. `unsupported_version` means the server cannot
+   * `decode_failed` is raised by this client. `frame_too_large` means the server dropped the
+   * connection over an emit above its size limit: the emit is lost, and the client reconnects.
+   * `unsupported_version` means the server cannot
    * talk to it, and the client has closed: ask the user to reload. Every other code answers
    * something this client sent.
    */
-  readonly code: ErrorCode | "decode_failed";
+  readonly code: ErrorCode | "decode_failed" | "frame_too_large";
   /** Why a frame could not be decoded. Only set with `decode_failed`. */
   readonly reason?: DecodeError["code"];
   readonly message: string;
@@ -94,12 +99,14 @@ export interface LiveWireClient<E extends EventMap> {
    *
    * The client stays in the room across reconnects until `leave`. A join made while offline
    * is sent once the connection opens. Rejects if the server refuses, or if the
-   * client closes, or leaves and loses the connection, before the server confirms.
+   * client closes, or leaves and loses the connection, before the server confirms. Rejects
+   * with a TypeError, without asking the server, if the room id or options are not valid.
    */
   join(roomId: string, options?: JoinOptions): Promise<{ seq: number }>;
+  /** Throws a TypeError on an invalid room id. */
   leave(roomId: string): void;
   /**
-   * Validate locally, then send. Throws a TypeError on an invalid payload, and an Error
+   * Validate locally, then send. Throws a TypeError on an invalid room id or payload, and an Error
    * while the connection is not open: emits are never queued, so the app decides whether a
    * late one still makes sense.
    */
@@ -136,6 +143,11 @@ function toText(data: unknown): string {
     return new TextDecoder().decode(data);
   }
   return String(data);
+}
+
+function assertRoomId(roomId: string): void {
+  const valid = roomIdSchema.safeParse(roomId);
+  if (!valid.success) throw new TypeError(`Invalid room id: ${describeIssues(valid.error)}`);
 }
 
 function leftBeforeJoined(roomId: string): Error {
@@ -190,6 +202,11 @@ export function createLiveWireClient<E extends EventMap>(
     },
     onMessage: handleMessage,
     onStatus: handleStatus,
+    onFrameTooLarge: () =>
+      reportError({
+        code: "frame_too_large",
+        message: "The server closed the connection because an emit was over its frame size limit",
+      }),
     onUnsupportedVersion: handleUnsupportedVersion,
   });
 
@@ -383,6 +400,15 @@ export function createLiveWireClient<E extends EventMap>(
           reject(new Error(closeReason));
           return;
         }
+        // The server could not name the room in its answer to a malformed join, so the promise
+        // would never settle.
+        const { sinceSeq, epoch } = joinOptions;
+        const frame = { v: PROTOCOL_VERSION, kind: "join", roomId, sinceSeq, epoch };
+        const valid = clientMessageSchema.safeParse(frame);
+        if (!valid.success) {
+          reject(new TypeError(`Invalid join: ${describeIssues(valid.error)}`));
+          return;
+        }
         const waiters = pendingJoins.get(roomId) ?? [];
         waiters.push({ resolve, reject });
         pendingJoins.set(roomId, waiters);
@@ -397,6 +423,7 @@ export function createLiveWireClient<E extends EventMap>(
       });
     },
     leave(roomId) {
+      assertRoomId(roomId);
       wantedRooms.delete(roomId);
       if (connection.isOpen) {
         sendRaw({ v: PROTOCOL_VERSION, kind: "leave", roomId });
@@ -406,6 +433,7 @@ export function createLiveWireClient<E extends EventMap>(
       dropRoom(roomId, leftBeforeJoined(roomId));
     },
     emit(roomId, type, data) {
+      assertRoomId(roomId);
       const payload = events.parse(type, data);
       if (!payload.ok) throw new TypeError(`Invalid payload for "${type}": ${payload.message}`);
       // Send what the caller passed; the server re-validates and applies transforms once.

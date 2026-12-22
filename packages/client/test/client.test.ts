@@ -89,6 +89,16 @@ describe("client", () => {
     ]);
   });
 
+  it("refuses an invalid room id or position at once, without sending it", async () => {
+    const { client, socket } = setup();
+    await expect(client.join("no spaces")).rejects.toThrow(TypeError);
+    await expect(client.join("r", { sinceSeq: -1 })).rejects.toThrow(/sinceSeq/);
+    expect(() => client.emit("no spaces", "ping", { n: 1 })).toThrow(TypeError);
+    expect(() => client.leave("")).toThrow(TypeError);
+    expect(socket.sent).toEqual([]);
+    expect(client.lastSeq("r")).toBe(0);
+  });
+
   it("validates emits locally before sending", async () => {
     const { client, socket } = setup();
     await client.ready;

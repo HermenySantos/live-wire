@@ -6,16 +6,16 @@ export class FakeSocket implements WebSocketLike {
   readyState = 0;
   protocol = "live-wire.v1";
   sent: string[] = [];
-  readonly listeners = new Map<string, Array<(event: { data: unknown }) => void>>();
+  readonly listeners = new Map<string, Array<(event: { data: unknown; code: number }) => void>>();
 
   constructor(readonly url: string) {
     FakeSocket.last = this;
   }
-  addEventListener(type: string, listener: (event: { data: unknown }) => void) {
+  addEventListener(type: string, listener: (event: { data: unknown; code: number }) => void) {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
   }
-  emitLocal(type: string, data: unknown = undefined) {
-    for (const listener of this.listeners.get(type) ?? []) listener({ data });
+  emitLocal(type: string, data: unknown = undefined, code = 1006) {
+    for (const listener of this.listeners.get(type) ?? []) listener({ data, code });
   }
   send(data: string) {
     this.sent.push(data);

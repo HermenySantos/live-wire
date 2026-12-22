@@ -32,6 +32,19 @@ describe("defineEvents", () => {
     expect(parse("note", nested(MAX_PAYLOAD_DEPTH + 1)).ok).toBe(false);
   });
 
+  it("keeps the message short however many issues there are", () => {
+    const counts = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`k${i}`, "bad"]));
+    const result = events.parse("tally", { counts });
+    if (result.ok) throw new Error("expected a refusal");
+    expect(result.message).toMatch(/^counts\.k0: .*\(and 4997 more\)$/);
+    expect(result.message.length).toBeLessThan(350);
+  });
+
+  it("rejects an event name that no frame could carry", () => {
+    expect(() => defineEvents({ "": z.string() })).toThrow(/event name/);
+    expect(() => defineEvents({ ["n".repeat(65)]: z.string() })).toThrow(/event name/);
+  });
+
   it("rejects an empty event map", () => {
     expect(() => defineEvents({})).toThrow(/at least one event/);
   });

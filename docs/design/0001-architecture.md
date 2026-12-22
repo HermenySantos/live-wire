@@ -71,6 +71,30 @@ Server to client:
 - A payload may nest at most 64 arrays and objects. Parsing deeper JSON works, but encoding
   it again overflows the stack, so a small frame of brackets could stop the server.
 
+### Errors
+
+Every refusal reaches the application as a typed code, never as a string to parse. `message`
+is for logs, and is kept short however bad the input was.
+
+| code                  | cause                                        | connection |
+| --------------------- | -------------------------------------------- | ---------- |
+| `invalid_json`        | the frame is not JSON                        | stays open |
+| `unsupported_version` | `v` is not a version the server speaks       | stays open |
+| `invalid_envelope`    | a field is missing or invalid, or binary     | stays open |
+| `unknown_event`       | an emit with a type the server does not have | stays open |
+| `invalid_payload`     | `data` fails the event's schema or depth     | stays open |
+| `not_in_room`         | an emit to a room that was not joined        | stays open |
+| `too_many_rooms`      | a join over the limit per connection         | stays open |
+| `replay_unavailable`  | see Ordering and replay                      | stays open |
+
+- `roomId` is set whenever the server could read it, so an application can tell which room an
+  error is about. Emits have no id, so an error does not say which emit it answers.
+- The client adds two codes of its own. `decode_failed` is a frame it could not read, with the
+  decoder's code in `reason`. `frame_too_large` stands for close code 1009. The server cannot
+  send an error frame there, because the rest of the connection is unreadable.
+- The client checks room ids, join options and payloads before sending, and fails the call
+  itself. A malformed join would otherwise wait for an answer that cannot name its room.
+
 ### Version negotiation
 
 - The version is agreed in the WebSocket handshake, through the standard subprotocol list. The

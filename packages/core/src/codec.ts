@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { EventMap, EventRegistry } from "./events.ts";
+import { describeIssues } from "./issues.ts";
 import {
   type ClientMessage,
   clientMessageSchema,
@@ -71,7 +72,7 @@ function decodeWith<S extends z.ZodType, E extends EventMap, T>(
   if (!envelope.success) {
     return {
       ok: false,
-      error: { code: "invalid_envelope", message: envelope.error.message },
+      error: { code: "invalid_envelope", message: describeIssues(envelope.error) },
     };
   }
 

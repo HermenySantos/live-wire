@@ -1,3 +1,4 @@
+import { createLiveWireClient } from "@live-wire/client";
 import { defineEvents } from "@live-wire/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
@@ -41,6 +42,28 @@ describe("limits, over real sockets", () => {
     good.socket.send(joinOfBytes("r", 64 * 1024));
     await expect.poll(() => good.frames).toMatchObject([{ kind: "joined", roomId: "r" }]);
     expect(server.roomSize("r")).toBe(1);
+  });
+
+  it("tells the app its emit was too large, then reconnects", async () => {
+    const client = createLiveWireClient({
+      url: `ws://127.0.0.1:${server.port}`,
+      events,
+      WebSocket,
+      reconnect: { baseDelayMs: 1, maxDelayMs: 1 },
+    });
+    const errors: string[] = [];
+    client.onError((error) => errors.push(error.code));
+    const notes: unknown[] = [];
+    client.on("note", (data) => notes.push(data));
+    await client.join("r");
+
+    client.emit("r", "note", "x".repeat(64 * 1024));
+    await expect.poll(() => errors).toEqual(["frame_too_large"]);
+    await expect.poll(() => client.status.state).toBe("open");
+    client.emit("r", "note", "small");
+    await expect.poll(() => notes).toEqual(["small"]);
+    expect(errors).toEqual(["frame_too_large"]);
+    client.close();
   });
 
   it("refuses a payload nested too deeply instead of crashing on it", async () => {
