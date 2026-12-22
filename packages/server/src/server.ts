@@ -189,7 +189,14 @@ export async function createLiveWireServer<E extends EventMap>(
 
       const decoded = decodeClientMessage(events, raw.toString());
       if (!decoded.ok) {
-        send({ v: PROTOCOL_VERSION, kind: "error", ...decoded.error });
+        const { code, message, roomId } = decoded.error;
+        send({
+          v: PROTOCOL_VERSION,
+          kind: "error",
+          code,
+          message,
+          ...(roomId === undefined ? {} : { roomId }),
+        });
         return;
       }
 

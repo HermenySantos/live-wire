@@ -1,4 +1,5 @@
 import {
+  type DecodeError,
   decodeServerMessage,
   type ErrorCode,
   type EventData,
@@ -42,7 +43,10 @@ export type EventHandler<E extends EventMap, K extends EventName<E>> = (
 ) => void;
 
 export interface LiveWireError {
+  /** `decode_failed` is raised by this client. Every other code comes from the server. */
   readonly code: ErrorCode | "decode_failed";
+  /** Why a frame could not be decoded. Only set with `decode_failed`. */
+  readonly reason?: DecodeError["code"];
   readonly message: string;
   readonly roomId?: string;
 }
@@ -257,14 +261,20 @@ export function createLiveWireClient<E extends EventMap>(
     return true;
   }
 
-  function dispatch(envelope: EventEnvelope<E>): void {
-    const previous = seqByRoom.get(envelope.roomId);
-    // Duplicates (for example where a replay overlaps live events) are dropped.
-    if (previous !== undefined && envelope.seq <= previous) return;
-    // Never deliver out of order.
-    if (previous !== undefined && replayGap(envelope.roomId, previous, envelope.seq)) return;
-    seqByRoom.set(envelope.roomId, envelope.seq);
+  /**
+   * Move past the event at `seq`. False if it must not be delivered now: it is a duplicate
+   * (for example where a replay overlaps live events), or it would be out of order.
+   */
+  function advance(roomId: string, seq: number): boolean {
+    const previous = seqByRoom.get(roomId);
+    if (previous !== undefined && seq <= previous) return false;
+    if (previous !== undefined && replayGap(roomId, previous, seq)) return false;
+    seqByRoom.set(roomId, seq);
+    return true;
+  }
 
+  function dispatch(envelope: EventEnvelope<E>): void {
+    if (!advance(envelope.roomId, envelope.seq)) return;
     const meta: EventMeta = { roomId: envelope.roomId, seq: envelope.seq, ts: envelope.ts };
     for (const handler of handlers.get(envelope.type) ?? []) handler(envelope.data, meta);
   }
@@ -272,7 +282,17 @@ export function createLiveWireClient<E extends EventMap>(
   function handleMessage(data: unknown): void {
     const decoded = decodeServerMessage(events, toText(data));
     if (!decoded.ok) {
-      reportError({ code: "decode_failed", message: decoded.error.message });
+      const { code, message, roomId, seq } = decoded.error;
+      // An event this client cannot read, for example a type newer than the client, still
+      // has a place in the room. Left out, it would look like a gap, and its replay would
+      // fail the same way, over and over.
+      if (roomId !== undefined && seq !== undefined && !advance(roomId, seq)) return;
+      reportError({
+        code: "decode_failed",
+        reason: code,
+        message,
+        ...(roomId === undefined ? {} : { roomId }),
+      });
       return;
     }
     const message = decoded.value;
