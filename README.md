@@ -8,8 +8,8 @@ Zod. The server and the browser both get full type safety and runtime validation
 hand-written message types and no drift between the two ends of the wire.
 
 > **Status: early.** Roadmap started 14 December 2026. The core, a minimal server and a typed
-> client work today, with reconnect, replay and back-pressure. Moderation and horizontal
-> scaling are on the [roadmap](./ROADMAP.md). APIs will change before 0.1.
+> client work today, with reconnect, replay, back-pressure and authorization hooks. Moderation
+> and horizontal scaling are on the [roadmap](./ROADMAP.md). APIs will change before 0.1.
 
 ## Why
 
@@ -145,6 +145,26 @@ A connection is slow once `highWaterMarkBytes` (1 MiB by default) are waiting fo
 that keep up get every event. `server.metrics()` reports queue depth, dropped and coalesced
 events, and slow disconnects.
 
+### Who may do what
+
+By default anyone may join any room and send any event. Two server hooks change that. Both can
+be async, and only `true` allows:
+
+```ts
+const server = await createLiveWireServer({
+  events,
+  port: 8787,
+  // request is the HTTP request that opened the connection: cookies, headers, URL
+  onJoin: async ({ request, roomId }) => canWatch(await userOf(request), roomId),
+  // checking type narrows data
+  onEmit: ({ type, data }) => type === "vote" && pollIsOpen(data.option),
+});
+```
+
+A refused `join` rejects, and a refused `emit` arrives in `client.onError` as `emit_forbidden`.
+A slow check holds up only its own connection, and that connection's events keep their order.
+See [who sees what order](./docs/design/0001-architecture.md#ordering-guarantees).
+
 ### Errors, versions and limits
 
 Refusals arrive as typed codes, so the app can react instead of parsing strings:
@@ -197,6 +217,7 @@ room expires. The full design, including ordering, replay and back-pressure, is 
 - [x] Reconnect with jittered backoff and automatic re-join
 - [x] Back-pressure: high-water marks and slow-consumer policy
 - [x] Protocol hardening: version negotiation, typed errors, fuzzed codec, documented limits
+- [x] Written and tested ordering guarantees, `onJoin` and `onEmit` authorization hooks
 - [ ] Approve-before-broadcast moderation queue
 - [ ] Load-test harness: many rooms going live at once, latency percentiles
 - [ ] Redis pub/sub adapter for multiple Node processes
