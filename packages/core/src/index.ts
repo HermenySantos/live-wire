@@ -19,6 +19,7 @@ export {
 } from "./events.ts";
 export {
   CLOSE_SLOW_CONSUMER,
+  CLOSE_UNSUPPORTED_VERSION,
   type ClientMessage,
   clientMessageSchema,
   type EmitMessage,
@@ -32,3 +33,9 @@ export {
   type ServerMessage,
   serverMessageSchema,
 } from "./protocol.ts";
+export {
+  NO_COMMON_VERSION,
+  offeredSubprotocols,
+  SUPPORTED_VERSIONS,
+  selectSubprotocol,
+} from "./version.ts";

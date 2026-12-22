@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { z } from "zod";
 import type { EventMap, EventRegistry } from "./events.ts";
 import {
   type ClientMessage,
@@ -9,11 +9,19 @@ import {
   type ServerMessage,
   serverMessageSchema,
 } from "./protocol.ts";
+import { SUPPORTED_VERSIONS } from "./version.ts";
+
+/** All that is read of a frame before its version is known to be one this build speaks. */
+const versionedSchema = z.object({ v: z.number() });
 
 export interface DecodeError {
   readonly code: Extract<
     ErrorCode,
-    "invalid_json" | "invalid_envelope" | "unknown_event" | "invalid_payload"
+    | "invalid_json"
+    | "unsupported_version"
+    | "invalid_envelope"
+    | "unknown_event"
+    | "invalid_payload"
   >;
   readonly message: string;
   /** Set when the envelope was valid and only the event in it was refused. */
@@ -46,6 +54,18 @@ function decodeWith<S extends z.ZodType, E extends EventMap, T>(
 ): DecodeResult<T> {
   const json = parseJson(raw);
   if (!json.ok) return json;
+
+  const versioned = versionedSchema.safeParse(json.value);
+  if (versioned.success && !SUPPORTED_VERSIONS.includes(versioned.data.v)) {
+    const supported = SUPPORTED_VERSIONS.join(", ");
+    return {
+      ok: false,
+      error: {
+        code: "unsupported_version",
+        message: `Protocol version ${versioned.data.v} is not supported (supported: ${supported})`,
+      },
+    };
+  }
 
   const envelope = schema.safeParse(json.value);
   if (!envelope.success) {

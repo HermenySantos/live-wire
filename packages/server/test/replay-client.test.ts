@@ -23,11 +23,14 @@ function lossyWebSocket(dropSeq: number): WebSocketConstructor {
     readonly #socket: WebSocket;
     #dropped = false;
 
-    constructor(url: string) {
-      this.#socket = new WebSocket(url);
+    constructor(url: string, protocols: string[]) {
+      this.#socket = new WebSocket(url, protocols);
     }
     get readyState(): number {
       return this.#socket.readyState;
+    }
+    get protocol(): string {
+      return this.#socket.protocol;
     }
     send(data: string): void {
       this.#socket.send(data);

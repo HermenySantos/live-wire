@@ -10,6 +10,12 @@ export const PROTOCOL_VERSION = 1;
  */
 export const CLOSE_SLOW_CONSUMER = 4008;
 
+/**
+ * WebSocket close code for a client with no protocol version in common with the server. The
+ * client should not reconnect: it needs an update, which in a browser means a page reload.
+ */
+export const CLOSE_UNSUPPORTED_VERSION = 4010;
+
 export const roomIdSchema = z
   .string()
   .min(1)
@@ -53,6 +59,7 @@ export const errorCodeSchema = z.enum([
   "not_in_room",
   "too_many_rooms",
   "replay_unavailable",
+  "unsupported_version",
 ]);
 
 /** Messages the server sends to a client. */

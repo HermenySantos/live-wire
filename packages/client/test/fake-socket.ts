@@ -4,6 +4,7 @@ import type { WebSocketLike } from "../src/index.ts";
 export class FakeSocket implements WebSocketLike {
   static last: FakeSocket | undefined;
   readyState = 0;
+  protocol = "live-wire.v1";
   sent: string[] = [];
   readonly listeners = new Map<string, Array<(event: { data: unknown }) => void>>();
 
