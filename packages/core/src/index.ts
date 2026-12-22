@@ -6,11 +6,13 @@ export {
   encode,
 } from "./codec.ts";
 export {
+  type DeliveryPolicy,
   defineEvents,
   type EventData,
   type EventInput,
   type EventMap,
   type EventName,
+  type EventOptions,
   type EventRegistry,
   type PayloadResult,
 } from "./events.ts";
