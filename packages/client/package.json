@@ -1,6 +1,6 @@
 {
   "name": "@live-wire/client",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Typed browser client for live-wire: typed on and emit, room joins, sequence tracking.",
   "keywords": [
     "websocket",

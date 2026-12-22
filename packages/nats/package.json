@@ -1,6 +1,6 @@
 {
   "name": "@live-wire/nats",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "NATS JetStream adapter for live-wire: rooms on several server processes, replayed from the broker.",
   "keywords": [
     "websocket",

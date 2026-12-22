@@ -1,28 +1,57 @@
 # Releasing to npm
 
 Nothing has been published yet. These are the steps, and why the packages are built the way they are.
+Nothing in this repository publishes by itself: CI only runs checks.
 
 ## Once, before the first release
 
-1. Create the `live-wire` organization on npm. It owns the `@live-wire` scope, which was free on
-   22 December 2026.
-2. Turn on two-factor authentication, then `npm login`.
+1. Create the `live-wire` organization on [npm](https://www.npmjs.com/org/create), on the free plan. It
+   owns the `@live-wire` scope. If the name is taken, stop: every package and import has to be renamed.
+2. Turn on two-factor authentication for your npm account.
 
 ## Every release
 
-Start from `main` with CI green and nothing uncommitted. All packages get the same version.
+**1. Prepare it in a pull request**, and merge that with CI green:
 
 ```sh
-pnpm --filter './packages/*' exec npm pkg set version=0.1.0
+pnpm --filter './packages/*' exec npm pkg set version=0.2.0   # 0.1.0 is already set
 pnpm install                                # the lockfile should not change
 pnpm check && pnpm test:packages
-git commit -am "release: 0.1.0" && git tag v0.1.0
+```
 
-pnpm build
+All packages get the same version. Add a section to `CHANGELOG.md`.
+
+**2. Publish it** from an up-to-date `main` with nothing uncommitted:
+
+```sh
+git switch main && git pull && git status
+pnpm install --frozen-lockfile
+npm login                                   # lasts two hours
+npm whoami
+
 pnpm --filter './packages/*' publish --dry-run
 pnpm --filter './packages/*' publish        # cannot be undone
-git push origin main v0.1.0
 ```
+
+npm asks for the second factor while publishing, possibly once per package. If it stops halfway, run the
+same command again: versions that are already on npm are skipped.
+
+**3. Check it** in an empty directory:
+
+```sh
+npm init -y && npm install @live-wire/server @live-wire/client @live-wire/core zod
+```
+
+**4. Tag it.** After publishing and not before, so that a tag always names something that exists:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+gh release create v0.1.0 --verify-tag --title v0.1.0 \
+  --notes "See the [changelog](https://github.com/HermenySantos/live-wire/blob/v0.1.0/CHANGELOG.md)."
+```
+
+After the first release, also remove "not on npm yet" from the README and tick the last box of its
+roadmap.
 
 - **Use `pnpm publish`, never `npm publish`.** npm would ignore the replaced `exports` below and
   leave `workspace:^` in the dependencies, so nobody could install the package.
