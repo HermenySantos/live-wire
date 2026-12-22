@@ -11,6 +11,7 @@
   "dependencies": {
     "@live-wire/client": "workspace:*",
     "@live-wire/core": "workspace:*",
+    "@live-wire/nats": "workspace:*",
     "@live-wire/redis": "workspace:*",
     "@live-wire/server": "workspace:*",
     "tsx": "^4.20.0",

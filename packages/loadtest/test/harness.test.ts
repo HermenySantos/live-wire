@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
+import { skipNats } from "../../nats/test/nats-process.ts";
 import { skipRedis } from "../../redis/test/redis-process.ts";
 import { Harness } from "../src/harness.ts";
 import { summarize } from "../src/stats.ts";
@@ -34,26 +35,31 @@ describe("Harness", { timeout: 30_000 }, () => {
     );
   });
 
-  it.skipIf(skipRedis)("spreads each room over several servers, and shares the work", async () => {
-    await Harness.run(
-      { servers: 3 },
-      async (harness) => {
-        const failed = await harness.join({ group: "all", clients: 18, rooms: 2, overMs: 100 });
-        expect(failed).toBe(0);
-        for (const server of harness.servers) {
-          expect(await server.call("roomSizes", { rooms: 2 })).toEqual([3, 3]);
-        }
-        const plan = { rooms: 2, perSecond: 30, bytes: 10, seconds: 1 };
-        const broadcasts = await harness.broadcast(plan);
-        expect(broadcasts.map(({ sent }) => sent)).toEqual([20, 20, 20]);
-        await sleep(200);
-        const { latencies } = await harness.take("all");
-        expect(summarize(latencies).count).toBe(60 * 9);
-        expect(await harness.redisCpuMs()).toBeGreaterThan(0);
-      },
-      1,
-    );
-  });
+  for (const [broker, skip] of [
+    ["redis", skipRedis],
+    ["nats", skipNats],
+  ] as const) {
+    it.skipIf(skip)(`spreads each room over several servers with ${broker}`, async () => {
+      await Harness.run(
+        { servers: 3, broker },
+        async (harness) => {
+          const failed = await harness.join({ group: "all", clients: 18, rooms: 2, overMs: 100 });
+          expect(failed).toBe(0);
+          for (const server of harness.servers) {
+            expect(await server.call("roomSizes", { rooms: 2 })).toEqual([3, 3]);
+          }
+          const plan = { rooms: 2, perSecond: 30, bytes: 10, seconds: 1 };
+          const broadcasts = await harness.broadcast(plan);
+          expect(broadcasts.map(({ sent }) => sent)).toEqual([20, 20, 20]);
+          await sleep(200);
+          const { latencies } = await harness.take("all");
+          expect(summarize(latencies).count).toBe(60 * 9);
+          expect(harness.broker?.kind).toBe(broker);
+        },
+        1,
+      );
+    });
+  }
 
   it("cuts one group off, brings it back and measures the replay", async () => {
     await Harness.run(

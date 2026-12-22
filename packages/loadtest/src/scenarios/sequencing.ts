@@ -1,20 +1,23 @@
 import { z } from "zod";
+import { brokerKindSchema } from "../broker.ts";
 import { Harness, sum } from "../harness.ts";
 import { amount, count, ms, percent, scenario } from "../scenario.ts";
 import { summarize } from "../stats.ts";
 
 export const sequencing = scenario({
-  about: "Servers broadcast through Redis as fast as it hands out seqs, to rooms without members.",
+  about:
+    "Servers broadcast through Redis or NATS as fast as it hands out seqs, to rooms without members.",
   options: z.object({
     servers: count.default(3).describe("processes that broadcast, all to the same rooms"),
+    adapter: brokerKindSchema.default("redis"),
     rooms: count.default(1),
     inFlight: count.default(50).describe("broadcasts of each server that wait at any time"),
     bytes: count.default(200).describe("added to each event as padding"),
     seconds: amount.default(5),
   }),
-  run: ({ servers, rooms, inFlight, bytes, seconds }) =>
+  run: ({ servers, adapter, rooms, inFlight, bytes, seconds }) =>
     Harness.run(
-      { servers, redis: true },
+      { servers, broker: adapter },
       async (harness) => {
         // The rooms outlive their members by the grace period. Without any, no time goes into
         // sending, and what is left is the cost of putting events in order.
@@ -29,15 +32,15 @@ export const sequencing = scenario({
             ),
           );
         await flood(1); // warm up
-        const before = await harness.redisCpuMs();
+        const before = (await harness.broker?.cpuMs()) ?? 0;
         const parts = await flood(seconds);
-        const redisCpuMs = (await harness.redisCpuMs()) - before;
+        const brokerCpuMs = ((await harness.broker?.cpuMs()) ?? 0) - before;
         const waits = summarize(parts.map(({ waits }) => waits));
         return {
           "events per second": Math.round(waits.count / seconds),
           "waiting for a seq, ms": ms(waits),
-          "Redis, of one core": percent(redisCpuMs / (seconds * 1000)),
-          "Redis CPU per event, us": ((redisCpuMs * 1000) / waits.count).toFixed(1),
+          "broker, of one core": percent(brokerCpuMs / (seconds * 1000)),
+          "broker CPU per event, us": ((brokerCpuMs * 1000) / waits.count).toFixed(1),
           "busiest server": percent(Math.max(...parts.map(({ busy }) => busy))),
           "server CPU per event, us": (
             (sum(parts.map(({ cpuMs }) => cpuMs)) * 1000) /
