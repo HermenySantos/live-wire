@@ -221,6 +221,13 @@ limits on frame size, rooms per connection and room ids are listed in the
 | [`@live-wire/server`](./packages/server) | Minimal server on [`ws`](https://github.com/websockets/ws): rooms, join and leave, sequenced fan-out, replay buffer, moderation queue |
 | [`@live-wire/client`](./packages/client) | Browser client with typed `on` and `emit`, sequence tracking, gap replay, automatic reconnect                                         |
 
+## How far one server goes
+
+On a 4-core cloud VM, one Node process let in about 4,000 clients per second, held 10,000
+connections at 12 KiB each and delivered 25,000 events per second to clients with a p50 of about
+1 ms, over loopback. The ceiling was 32,000 to 40,000. See [the load test](./docs/load-test.md) for
+what these numbers cover and what they do not. Run your own with `pnpm loadtest go-live`.
+
 ## Wire protocol
 
 Every frame is a versioned JSON envelope. Server events look like this:
@@ -252,7 +259,7 @@ room expires. The full design, including ordering, replay, back-pressure and mod
 - [x] Protocol hardening: version negotiation, typed errors, fuzzed codec, documented limits
 - [x] Written and tested ordering guarantees, `onJoin` and `onEmit` authorization hooks
 - [x] Approve-before-broadcast moderation queue
-- [ ] Load-test harness: many rooms going live at once, latency percentiles
+- [x] Load-test harness and [baseline numbers](./docs/load-test.md) for one Node process
 - [ ] Redis pub/sub adapter for multiple Node processes
 - [ ] Broker adapter (NATS or Kafka) and the scaling write-up
 - [ ] Published packages on npm with ESM builds

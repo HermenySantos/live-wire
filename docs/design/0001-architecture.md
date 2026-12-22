@@ -112,8 +112,8 @@ is for logs, and is kept short however bad the input was.
   answer at any time. An application that wants tokens can verify them inside the callback,
   while the reverse is not possible. The cost is a lookup per join, at the moment when a room
   goes live, where a token needs only a signature check. The application can cache per
-  connection, because the request object stays the same. To revisit if the week 8 load test
-  shows that joins are the bottleneck.
+  connection, because the request object stays the same. The load test found a limit of about
+  4,000 joins per second even without a hook, so a slow lookup is not the only thing to watch.
 - `onJoin` also names the moderators, see Moderation.
 - Only the answer `true` allows, or `"moderator"` from `onJoin`. A hook that throws, rejects or answers anything else refuses,
   so a broken check lets nobody in. The error goes to `onHookError` on the server, and the
@@ -201,10 +201,13 @@ replaces it, or that `ts` never goes backwards (it follows the server's clock).
 
 - The room owner is the only writer of `seq` for that room. In a single process this is the
   in-memory `RoomRegistry`. Ordering is therefore the order in which the owner accepts emits.
-- Each room keeps a bounded ring buffer of its last N encoded frames (default target: 1,000
-  events or 60 seconds, whichever is smaller). Frames are stored already encoded so replay
-  costs no re-serialization. The first version bounds the buffer by count only (default
-  1,000). The time bound waits for real rejoin-gap numbers from the week 8 load test.
+- Each room keeps a bounded ring buffer of its last N encoded frames (default 1,000). Frames
+  are stored already encoded so replay costs no re-serialization. The bound is a count and not
+  a time. A limit of 60 seconds was planned too, and the [load test](../load-test.md) spoke
+  against it: in a busy room the count is reached first, and in a quiet one the limit would only
+  throw away events that a returning client could still use. A client is back up to 10 seconds
+  after its network, so N should be at least the events per second in the room, times the
+  longest outage to cover in seconds plus 10.
 - On reconnect the client sends `join` with `sinceSeq`, the highest seq it has seen (0 if
   none). The join always succeeds: the server sends `joined` with the room's current seq
   first. If `sinceSeq` equals that seq, there is nothing to replay. If the buffer still holds
@@ -240,7 +243,8 @@ replaces it, or that `ts` never goes backwards (it follows the server's clock).
   outcome, whether the epoch changed, oldest buffered seq) through an optional hook, so the replay window can be sized
   from real rejoin gaps.
 - Rooms keep their counter and buffer for a grace period after the last member leaves, so a
-  room that empties during a network blip does not restart at 1.
+  room that empties during a network blip does not restart at 1. The default of 30 seconds covers
+  every outage of up to 20 seconds, because a client may wait 10 seconds before its next attempt.
 
 ### Reconnect
 
@@ -292,9 +296,13 @@ replaces it, or that `ts` never goes backwards (it follows the server's clock).
 - The close is graceful: the client still receives what was buffered, so every reconnect makes
   progress. A connection that has not drained within 30 seconds is destroyed. Until it is gone
   it counts as a member of its rooms, which also keeps an otherwise empty room alive.
-- A single burst larger than the high-water mark makes healthy clients look slow, because
-  nothing drains until the burst ends. The mark has to be above the largest burst. The week 8
-  load test will check the default.
+- A single burst larger than the high-water mark can make healthy clients look slow, because Node
+  sends it faster than a network takes it. The mark has to be above the largest burst.
+- `bufferedAmount` leaves out what the kernel has already taken, which was up to 3.8 MiB per
+  connection in the [load test](../load-test.md). A client is therefore further behind than the
+  mark when it is disconnected, and the server's memory use is higher than Node reports.
+- The mark does not find a dead connection in a quiet room, because filling 1 MiB can take an
+  hour there. That needs heartbeats.
 - `server.metrics()` reports queue depth and the totals of dropped events, coalesced events
   and slow disconnects.
 - Emits per connection will be rate limited.
@@ -343,8 +351,9 @@ so ordering reflects the approval order, which is what audiences actually see.
 
 ### Scaling path
 
-1. **One Node process.** Rooms, sequencing and replay buffers are in memory. Expected to handle
-   tens of thousands of connections. The week 8 load test will put a real number here.
+1. **One Node process.** Rooms, sequencing and replay buffers are in memory. In the
+   [load test](../load-test.md) one process let in about 4,000 clients per second, held 10,000 at
+   12 KiB each and made 32,000 to 40,000 deliveries (one event to one client) per second.
 2. **Several Node processes with Redis pub/sub.** Clients connect to any node behind a load
    balancer. Fan-out goes through a Redis channel per room. Sequencing must stay single-writer:
    either each room has an owner node (consistent hashing on `roomId`) or `seq` comes from
@@ -360,10 +369,11 @@ application code is identical at every stage.
 
 ## Consequences
 
-- JSON is easy to debug and good enough for v0. Its size and parse cost are the first thing
-  to measure in the load test; the codec is isolated so a binary format can be added.
-- Validating on both ends costs CPU per frame. This is deliberate. It will be measured, and
-  trusted server-to-server paths may skip re-validation.
+- JSON is easy to debug and good enough for v0. A broadcast is encoded once per room, and in the
+  load test the time went to writing to sockets, not to encoding. The codec is isolated so a
+  binary format can be added.
+- Validating on both ends costs CPU per frame. This is deliberate. The cost of validating what
+  clients emit is not measured yet, and trusted server-to-server paths may skip re-validation.
 - Single-writer sequencing caps throughput per room at what one owner can sequence. Live
   events have many rooms rather than one giant room, so this is the right trade.
 
@@ -372,6 +382,7 @@ application code is identical at every stage.
 - Owner-per-room versus Redis `INCR` for sequencing in stage 2. Decide in week 9 with data.
 - Should the client expose an async iterator API alongside `on`?
 - Should the server be able to remove a member between joins, for example a banned user?
-- What is the right default replay window for mobile clients on flaky networks?
+- What is the right default replay window for mobile clients on flaky networks? This needs
+  `missedForMs` from `onRejoin` at real events. A load test cannot answer it.
 - NATS JetStream or Kafka for stage 3? NATS is lighter to run; Kafka is more common in larger
   organizations.

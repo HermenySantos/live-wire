@@ -1,6 +1,3 @@
-// TODO(replay, week 8): also evict frames older than 60 seconds if the load test's rejoin
-// gaps show that a count bound alone keeps stale frames around.
-
 /** A room's last `capacity` encoded event frames, kept for replay on rejoin. */
 export class ReplayBuffer {
   readonly #capacity: number;
