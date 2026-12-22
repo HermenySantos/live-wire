@@ -27,6 +27,7 @@ const roomId = fc.string({
 });
 const seq = fc.nat({ max: Number.MAX_SAFE_INTEGER });
 const epoch = fc.string({ minLength: 1, maxLength: 64 });
+const pendingId = fc.string({ minLength: 1, maxLength: 64 });
 const v = fc.constant(1 as const);
 /** JSON has no -0: it is written as 0, so the round trip starts from what JSON can hold. */
 const jsonValue = fc.jsonValue().map((value): unknown => JSON.parse(JSON.stringify(value)));
@@ -47,6 +48,13 @@ const clientMessage: fc.Arbitrary<RawClientMessage> = fc.oneof(
   fc
     .tuple(roomId, payload)
     .map(([id, event]) => ({ v: 1 as const, kind: "emit" as const, roomId: id, ...event })),
+  fc.record({
+    v,
+    kind: fc.constant("moderate" as const),
+    roomId,
+    id: pendingId,
+    decision: fc.constantFrom("approve" as const, "reject" as const),
+  }),
 );
 
 const serverMessage: fc.Arbitrary<RawServerMessage> = fc.oneof(
@@ -59,11 +67,20 @@ const serverMessage: fc.Arbitrary<RawServerMessage> = fc.oneof(
     ...event,
   })),
   fc.record(
-    { v, kind: fc.constant("joined" as const), roomId, seq, epoch },
+    { v, kind: fc.constant("joined" as const), roomId, seq, epoch, moderator: fc.boolean() },
     { requiredKeys: ["v", "kind", "roomId", "seq"] },
   ),
   fc.record({ v, kind: fc.constant("left" as const), roomId }),
   fc.record({ v, kind: fc.constant("skipped" as const), roomId, fromSeq: seq, toSeq: seq }),
+  fc.tuple(roomId, pendingId, seq, payload).map(([room, id, ts, event]) => ({
+    v: 1 as const,
+    kind: "pending" as const,
+    roomId: room,
+    id,
+    ts,
+    ...event,
+  })),
+  fc.record({ v, kind: fc.constant("resolved" as const), roomId, id: pendingId }),
   fc.record(
     {
       v,
@@ -81,7 +98,10 @@ const damagedFrame = fc
   .tuple(
     fc.oneof(clientMessage, serverMessage),
     fc.dictionary(
-      fc.constantFrom("v", "kind", "roomId", "seq", "sinceSeq", "epoch", "type", "data", "extra"),
+      fc.constantFrom(
+        ...["v", "kind", "roomId", "seq", "sinceSeq", "epoch", "type", "data", "extra"],
+        ...["id", "decision", "moderator"],
+      ),
       fc.jsonValue(),
       { minKeys: 1, maxKeys: 3 },
     ),

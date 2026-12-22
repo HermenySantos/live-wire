@@ -158,3 +158,31 @@ describe("join with sinceSeq", () => {
     expect(decodeServerMessage(events, encode(error))).toEqual({ ok: true, value: error });
   });
 });
+
+describe("moderation frames", () => {
+  const pending = {
+    v: PROTOCOL_VERSION,
+    kind: "pending",
+    roomId: "stage-1",
+    id: "a1",
+    ts: 5,
+    type: "reaction",
+  } as const;
+
+  it("checks the payload of a pending event against its schema", () => {
+    const valid = { ...pending, data: { emoji: "clap" } } as const;
+    expect(decodeServerMessage(events, encode(valid))).toEqual({ ok: true, value: valid });
+    expect(
+      decodeServerMessage(events, encode({ ...pending, data: { emoji: "thumbs" } })),
+    ).toMatchObject({ ok: false, error: { code: "invalid_payload", roomId: "stage-1" } });
+  });
+
+  it("accepts only approve or reject as a decision", () => {
+    const moderate = { v: PROTOCOL_VERSION, kind: "moderate", roomId: "stage-1", id: "a1" };
+    const decode = (decision: string) =>
+      decodeClientMessage(events, JSON.stringify({ ...moderate, decision }));
+    expect(decode("approve").ok).toBe(true);
+    expect(decode("reject").ok).toBe(true);
+    expect(decode("maybe")).toMatchObject({ ok: false, error: { code: "invalid_envelope" } });
+  });
+});
