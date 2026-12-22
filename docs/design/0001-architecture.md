@@ -47,12 +47,13 @@ Client to server:
 
 Server to client:
 
-| kind     | fields                                             |
-| -------- | -------------------------------------------------- |
-| `event`  | `v`, `roomId`, `seq`, `ts`, `type`, `data`         |
-| `joined` | `v`, `roomId`, `seq` (last seq issued in the room) |
-| `left`   | `v`, `roomId`                                      |
-| `error`  | `v`, `code`, `message`, `roomId?`                  |
+| kind      | fields                                             |
+| --------- | -------------------------------------------------- |
+| `event`   | `v`, `roomId`, `seq`, `ts`, `type`, `data`         |
+| `joined`  | `v`, `roomId`, `seq` (last seq issued in the room) |
+| `left`    | `v`, `roomId`                                      |
+| `skipped` | `v`, `roomId`, `fromSeq`, `toSeq` (both included)  |
+| `error`   | `v`, `code`, `message`, `roomId?`                  |
 
 - `v` is the protocol version. A breaking change bumps it.
 - `roomId` is 1 to 128 characters from `[A-Za-z0-9_.:-]`, safe to use as a Redis key or
@@ -84,6 +85,10 @@ Server to client:
   `seq > lastSeq + 1` as a gap that triggers replay: the client holds the event back and
   sends one `join` with `sinceSeq = lastSeq` on the same connection. The replay brings the
   missing events and the held-back ones again, in order.
+- `skipped` tells one connection that the server left out a range of events on purpose (see
+  Back-pressure). The client moves `lastSeq` to `toSeq`. Without it, every dropped event
+  would look like a gap and be replayed to the client that was too slow for it. The range
+  has a start so that a real loss just before it is still noticed as a gap.
 - A client never surfaces `replay_unavailable` as a failure. It tells the application to
   resync, moves its `lastSeq` to the `joined` seq and keeps delivering live events.
 - The server reports every `join` with `sinceSeq` (events missed, outcome, oldest buffered

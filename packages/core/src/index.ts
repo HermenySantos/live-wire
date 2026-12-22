@@ -17,6 +17,7 @@ export {
   type PayloadResult,
 } from "./events.ts";
 export {
+  CLOSE_SLOW_CONSUMER,
   type ClientMessage,
   clientMessageSchema,
   type EmitMessage,

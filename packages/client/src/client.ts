@@ -221,19 +221,25 @@ export function createLiveWireClient<E extends EventMap>(
     sendRaw(sinceSeq === undefined ? join : { ...join, sinceSeq });
   }
 
+  /**
+   * True if `seq` does not directly follow `previous`. Rejoins from the last seq seen, once
+   * per room: the replay brings the missing events and the one at `seq` again, in order.
+   */
+  function replayGap(roomId: string, previous: number, seq: number): boolean {
+    if (seq <= previous + 1) return false;
+    if (!replaying.has(roomId) && connection.isOpen) {
+      replaying.add(roomId);
+      sendJoin(roomId, previous);
+    }
+    return true;
+  }
+
   function dispatch(envelope: EventEnvelope<E>): void {
     const previous = seqByRoom.get(envelope.roomId);
     // Duplicates (for example where a replay overlaps live events) are dropped.
     if (previous !== undefined && envelope.seq <= previous) return;
-    if (previous !== undefined && envelope.seq > previous + 1) {
-      // A gap: never deliver out of order. Rejoin from the last seq seen; the replay
-      // brings the missing events and this one again, in order.
-      if (!replaying.has(envelope.roomId) && connection.isOpen) {
-        replaying.add(envelope.roomId);
-        sendJoin(envelope.roomId, previous);
-      }
-      return;
-    }
+    // Never deliver out of order.
+    if (previous !== undefined && replayGap(envelope.roomId, previous, envelope.seq)) return;
     seqByRoom.set(envelope.roomId, envelope.seq);
 
     const meta: EventMeta = { roomId: envelope.roomId, seq: envelope.seq, ts: envelope.ts };
@@ -258,6 +264,14 @@ export function createLiveWireClient<E extends EventMap>(
         const waiters = pendingJoins.get(message.roomId) ?? [];
         pendingJoins.delete(message.roomId);
         for (const { resolve } of waiters) resolve({ seq: message.seq });
+        return;
+      }
+      case "skipped": {
+        const previous = seqByRoom.get(message.roomId);
+        if (previous === undefined || message.toSeq <= previous) return;
+        // Events missing before the range were lost, not skipped.
+        if (replayGap(message.roomId, previous, message.fromSeq)) return;
+        seqByRoom.set(message.roomId, message.toSeq);
         return;
       }
       case "left":
