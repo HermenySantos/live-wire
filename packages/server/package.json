@@ -1,6 +1,6 @@
 {
   "name": "@live-wire/server",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Minimal typed WebSocket server for live-wire: rooms, join and leave, sequenced broadcast.",
   "keywords": [
     "websocket",

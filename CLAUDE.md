@@ -22,6 +22,7 @@ several servers is in `docs/design/0002-redis.md` and `docs/design/0003-nats.md`
   directly (tests inject `ws`).
 - `packages/react`: hooks over `client`. All room bookkeeping is in `room-store.ts`. Supports React 18.
 - `packages/loadtest`: load-test harness, not published. Results are in `docs/load-test.md`.
+- `docs/scaling.md`: when to use one server, Redis or NATS, with numbers.
 - `examples/live-poll`: runnable end-to-end example.
 - `examples/live-qa`: React page and server for a moderated Q&A.
 - `examples/replay`: a client drops, misses events and rejoins with `sinceSeq`.

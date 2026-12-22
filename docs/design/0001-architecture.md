@@ -364,6 +364,9 @@ so ordering reflects the approval order, which is what audiences actually see.
 
 ### Scaling path
 
+When to move from one stage to the next, and how many servers to run, is in
+[Scaling live-wire](../scaling.md).
+
 1. **One Node process.** Rooms, sequencing and replay buffers are in memory. In the
    [load test](../load-test.md) one process let in about 4,000 clients per second, held 10,000 at
    12 KiB each and made 32,000 to 40,000 deliveries (one event to one client) per second.
