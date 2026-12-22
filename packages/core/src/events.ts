@@ -40,6 +40,11 @@ export type DeliveryPolicy = "must-deliver" | "latest-wins" | "drop";
 export interface EventOptions {
   /** Defaults to `must-deliver`. */
   readonly delivery?: DeliveryPolicy;
+  /**
+   * Hold what clients emit until a moderator approves it. It has no `seq` and reaches nobody
+   * but moderators before that. Defaults to false.
+   */
+  readonly moderated?: boolean;
 }
 
 export type PayloadResult<T> =
@@ -58,6 +63,8 @@ export interface EventRegistry<E extends EventMap> {
   parse<K extends EventName<E>>(type: K, data: unknown): PayloadResult<EventData<E, K>>;
   /** How the server treats this event for a slow connection. */
   delivery(type: EventName<E>): DeliveryPolicy;
+  /** Whether a client's emit of this event waits for a moderator. */
+  moderated(type: EventName<E>): boolean;
 }
 
 /**
@@ -111,6 +118,9 @@ export function defineEvents<const E extends EventMap>(
     },
     delivery(type: EventName<E>): DeliveryPolicy {
       return options[type]?.delivery ?? "must-deliver";
+    },
+    moderated(type: EventName<E>): boolean {
+      return options[type]?.moderated ?? false;
     },
   });
 }
