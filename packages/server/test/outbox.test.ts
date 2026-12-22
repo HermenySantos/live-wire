@@ -168,7 +168,7 @@ describe("Outbox replay", () => {
     let seq = 0;
     const push = () => {
       seq += 1;
-      replay.push(seq, frameFor(seq));
+      replay.push(seq, frameFor(seq), seq);
       return {
         roomId: "r",
         seq,

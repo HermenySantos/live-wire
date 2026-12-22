@@ -3,7 +3,7 @@ import { ReplayBuffer } from "../src/replay-buffer.ts";
 
 function filled(capacity: number, count: number): ReplayBuffer {
   const buffer = new ReplayBuffer(capacity);
-  for (let seq = 1; seq <= count; seq++) buffer.push(seq, `frame-${seq}`);
+  for (let seq = 1; seq <= count; seq++) buffer.push(seq, `frame-${seq}`, seq * 100);
   return buffer;
 }
 
@@ -17,6 +17,16 @@ describe("ReplayBuffer", () => {
       "frame-4",
     ]);
     expect(buffer.get(5)).toBeUndefined();
+  });
+
+  it("knows when each frame it holds was issued", () => {
+    const buffer = filled(3, 10);
+    expect([7, 8, 10, 11].map((seq) => buffer.timeOf(seq))).toEqual([
+      undefined,
+      800,
+      1000,
+      undefined,
+    ]);
   });
 
   it("can replay everything after a seq it still covers", () => {

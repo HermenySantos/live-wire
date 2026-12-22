@@ -50,6 +50,20 @@ name is 1 to 64 characters, and a payload nests at most 64 arrays and objects.
 - The queue is in memory. It is lost on a restart, and when a room stays empty past
   `roomGraceMs`. Keep a moderator or a screen in the room.
 
+## Many clients at once
+
+Node lets the kernel queue 511 new connections. When thousands arrive in the same second, the rest
+are dropped and try again a second later. Raise the limit with your own HTTP server:
+
+```ts
+const http = createServer();
+http.listen({ port: 8787, backlog: 4096 });
+const server = await createLiveWireServer({ events, server: http });
+```
+
+`replayBufferSize` (default 1,000) should be at least the events per second in a room, times the
+longest outage to cover in seconds plus 10. See [the load test](../../docs/load-test.md).
+
 ## Slow connections
 
 - `highWaterMarkBytes` (default 1 MiB) is how much may wait for one connection. Above it, each

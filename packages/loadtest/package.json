@@ -1,0 +1,22 @@
+{
+  "name": "@live-wire/loadtest",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Load-test harness for live-wire: many rooms going live at once, slow clients, mass rejoins.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/cli.ts"
+  },
+  "dependencies": {
+    "@live-wire/client": "workspace:*",
+    "@live-wire/core": "workspace:*",
+    "@live-wire/server": "workspace:*",
+    "tsx": "^4.20.0",
+    "ws": "^8.18.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.0"
+  }
+}
