@@ -158,7 +158,7 @@ describe("reconnect with real sockets", () => {
     await expect.poll(() => host.server.roomSize("stage")).toBe(0);
     // A room in its grace period still issues seqs. Once it is gone, broadcast returns 0.
     await pause(60);
-    expect(host.server.broadcast("stage", "tick", { n: 0 })).toBe(0);
+    expect(await host.server.broadcast("stage", "tick", { n: 0 })).toBe(0);
     await connect(host.port).client.join("stage");
     for (let n = 1; n <= 5; n++) host.server.broadcast("stage", "tick", { n });
 

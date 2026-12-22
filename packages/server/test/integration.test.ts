@@ -90,7 +90,7 @@ describe("server and client", () => {
     const alice = await connect();
     await alice.join("poll-1");
     const results = nextEvent(alice, "results");
-    const seq = server.broadcast("poll-1", "results", { counts: { a: 3, b: 5 } });
+    const seq = await server.broadcast("poll-1", "results", { counts: { a: 3, b: 5 } });
     expect(seq).toBe(1);
     expect((await results).data).toEqual({ counts: { a: 3, b: 5 } });
   });

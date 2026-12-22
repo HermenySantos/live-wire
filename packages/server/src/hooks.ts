@@ -43,8 +43,12 @@ export type ModerationRecord<E extends EventMap> = ModerationStep &
       readonly data: EventData<E, K>;
       /** Server time of this step, in epoch milliseconds. */
       readonly at: number;
-      /** The request that opened the sender's connection. See `JoinAttempt.request`. */
-      readonly submittedBy: IncomingMessage;
+      /**
+       * The request that opened the sender's connection. See `JoinAttempt.request`. Undefined
+       * when the sender is connected to another server and this one took the decision. The
+       * `submitted` record with the same `id`, on the sender's server, always has it.
+       */
+      readonly submittedBy: IncomingMessage | undefined;
     };
   }[EventName<E>];
 
