@@ -9,7 +9,8 @@ hand-written message types and no drift between the two ends of the wire.
 
 > **Status: early.** Roadmap started 14 December 2026. The core, a minimal server and a typed
 > client work today, with reconnect, replay, back-pressure, authorization hooks and moderation, on
-> one server or on several with Redis or NATS. APIs will change before 0.1.
+> one server or on several with Redis or NATS. The packages are not on npm yet, and APIs will change
+> before 0.1.
 
 ## Why
 
@@ -39,6 +40,7 @@ pnpm install
 pnpm check            # typecheck, lint, test
 pnpm example:poll     # 25 simulated voters on a live poll
 pnpm example:replay   # a client drops, misses events and catches up
+pnpm example:qa       # a live Q&A page with a host who approves questions
 ```
 
 ## Example
@@ -87,6 +89,18 @@ client.emit("poll:1", "vote", { option: "tabs" });
 ```
 
 See [`examples/live-poll`](./examples/live-poll) for a runnable version.
+
+### React
+
+```tsx
+import { useLiveEvent, useRoom } from "@live-wire/react";
+
+useRoom(client, "poll:1"); // joined while mounted
+useLiveEvent(client, "poll:1", "results", ({ total }) => setTotal(total)); // typed as above
+```
+
+There are hooks for the connection status and the moderation queue too. See
+[`packages/react`](./packages/react), and [`examples/live-qa`](./examples/live-qa) for a whole app.
 
 ### Catching up after a drop
 
@@ -239,6 +253,7 @@ limits on frame size, rooms per connection and room ids are listed in the
 | [`@live-wire/core`](./packages/core)     | `defineEvents`, the typed message envelope (`seq`, `roomId`, `ts`), encode and decode with validation                                 |
 | [`@live-wire/server`](./packages/server) | Minimal server on [`ws`](https://github.com/websockets/ws): rooms, join and leave, sequenced fan-out, replay buffer, moderation queue |
 | [`@live-wire/client`](./packages/client) | Browser client with typed `on` and `emit`, sequence tracking, gap replay, automatic reconnect                                         |
+| [`@live-wire/react`](./packages/react)   | React hooks: `useLiveEvent`, `useRoom`, connection status, moderation queue                                                           |
 | [`@live-wire/redis`](./packages/redis)   | Adapter that shares rooms between several server processes                                                                            |
 | [`@live-wire/nats`](./packages/nats)     | The same with NATS JetStream, which keeps rooms through a restart                                                                     |
 
@@ -287,6 +302,7 @@ room expires. The full design, including ordering, replay, back-pressure and mod
 - [x] NATS JetStream adapter, and [a comparison](./docs/choosing-an-adapter.md) of memory, Redis and NATS
 - [ ] Scaling write-up
 - [x] ESM builds of every package, tested as an outside project installs them
+- [x] React hooks and a [live Q&A example](./examples/live-qa) with moderation
 - [ ] First [release](./docs/releasing.md) on npm
 
 Week by week plan: [ROADMAP.md](./ROADMAP.md).
