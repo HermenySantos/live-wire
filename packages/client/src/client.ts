@@ -187,6 +187,7 @@ export function createLiveWireClient<E extends EventMap>(
       case "left":
         seqByRoom.delete(message.roomId);
         joinedSeqByRoom.delete(message.roomId);
+        replaying.delete(message.roomId);
         return;
       case "error": {
         const joinedSeq = message.roomId ? joinedSeqByRoom.get(message.roomId) : undefined;
