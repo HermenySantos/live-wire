@@ -98,6 +98,9 @@ importers:
       '@live-wire/core':
         specifier: workspace:*
         version: link:../core
+      '@live-wire/nats':
+        specifier: workspace:*
+        version: link:../nats
       '@live-wire/redis':
         specifier: workspace:*
         version: link:../redis
