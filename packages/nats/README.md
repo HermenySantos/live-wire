@@ -5,6 +5,10 @@ Run [`@live-wire/server`](https://github.com/HermenySantos/live-wire/tree/main/p
 them, with one order of events, one history and one moderation queue, and it survives a restart of
 NATS.
 
+```sh
+npm install @live-wire/nats @live-wire/server @live-wire/core zod
+```
+
 ```ts
 import { natsAdapter } from "@live-wire/nats";
 import { createLiveWireServer } from "@live-wire/server";

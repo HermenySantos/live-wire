@@ -1,8 +1,27 @@
 # @live-wire/server
 
-Minimal typed WebSocket server on `ws`: rooms, join and leave, per-room sequenced fan-out,
-replay on rejoin, back-pressure, authorization hooks and a moderation queue.
-See the [root README](https://github.com/HermenySantos/live-wire/blob/main/README.md).
+Typed WebSocket server for [live-wire](https://github.com/HermenySantos/live-wire), on `ws`: rooms,
+ordered events, replay on rejoin, back-pressure, authorization hooks and a moderation queue.
+
+```sh
+npm install @live-wire/server @live-wire/core zod
+```
+
+```ts
+import { createLiveWireServer } from "@live-wire/server";
+import { events } from "./schema"; // made with defineEvents, the same as in the browser
+
+const server = await createLiveWireServer({
+  events,
+  port: 8787, // or server: yourHttpServer, with path: "/live"
+  onJoin: ({ request, roomId }) => mayWatch(request, roomId),
+  onEmit: ({ type }) => type === "vote", // clients may vote, but not announce results
+});
+
+await server.broadcast("poll:1", "results", { total: 4 });
+```
+
+Without `onJoin` and `onEmit`, anyone may join any room and send any event.
 
 ## Limits
 
