@@ -84,6 +84,8 @@ is for logs, and is kept short however bad the input was.
 | `invalid_payload`     | `data` fails the event's schema or depth     | stays open |
 | `not_in_room`         | an emit to a room that was not joined        | stays open |
 | `too_many_rooms`      | a join over the limit per connection         | stays open |
+| `join_forbidden`      | the server does not allow this join          | stays open |
+| `emit_forbidden`      | the server does not allow this emit          | stays open |
 | `replay_unavailable`  | see Ordering and replay                      | stays open |
 
 - `roomId` is set when the envelope was valid, so an application can tell which room an error

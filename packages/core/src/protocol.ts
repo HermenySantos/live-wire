@@ -64,6 +64,8 @@ export const errorCodeSchema = z.enum([
   "invalid_payload",
   "not_in_room",
   "too_many_rooms",
+  "join_forbidden",
+  "emit_forbidden",
   "replay_unavailable",
   "unsupported_version",
 ]);

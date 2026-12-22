@@ -20,8 +20,10 @@ Typed browser client: `join`, `emit`, `on`, sequence tracking, replay and reconn
 
 `client.onError` gets `{ code, message, roomId? }`. Switch on `code`; `message` is for logs.
 
-- From the server: `not_in_room`, `too_many_rooms`, `unknown_event`, `invalid_payload` and the
-  other codes in [ADR 0001](../../docs/design/0001-architecture.md#errors).
+- From the server: `not_in_room`, `too_many_rooms`, `join_forbidden`, `emit_forbidden`,
+  `unknown_event`, `invalid_payload` and the other codes in [ADR 0001](../../docs/design/0001-architecture.md#errors).
+- After `join_forbidden` or `too_many_rooms` the client is out of the room and does not ask for
+  it again. This can also answer an automatic rejoin. Call `join` to try again.
 - `frame_too_large`: an emit was over the server's size limit. It is lost, and the client
   reconnects.
 - `decode_failed`: a frame from the server could not be read. `reason` says why. With
