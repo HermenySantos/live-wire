@@ -111,14 +111,15 @@ const methods = {
    */
   join: method(
     inGroup.extend({
-      url: z.string(),
+      /** One for each server. Every room gets clients on all of them. */
+      urls: z.array(z.string()),
       firstClient: z.number(),
       clients: z.number(),
       overMs: z.number(),
       firstRoom: z.number(),
       rooms: z.number(),
     }),
-    async ({ group: name, url, firstClient, clients, overMs, firstRoom, rooms }) => {
+    async ({ group: name, urls, firstClient, clients, overMs, firstRoom, rooms }) => {
       const group = groupNamed(name);
       const start = nowMs();
       let joined = 0;
@@ -129,7 +130,9 @@ const methods = {
         const dueAt = start + (i * overMs) / clients;
         const wait = dueAt - nowMs();
         if (wait > 0) await sleep(wait);
-        const room = firstRoom + ((firstClient + i) % rooms);
+        const client = firstClient + i;
+        const room = firstRoom + (client % rooms);
+        const url = urls[Math.floor(client / rooms) % urls.length] ?? "";
         const join = group.connect(url, room, dueAt);
         joins.push(join.then(() => void joined++));
       }

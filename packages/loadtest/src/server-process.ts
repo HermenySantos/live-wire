@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
+import { redisAdapter } from "@live-wire/redis";
 import {
   createLiveWireServer,
   type LiveWireMetrics,
@@ -10,6 +11,7 @@ import {
 import { z } from "zod";
 import { events, nowMs, roomName } from "./events.ts";
 import { method, serve } from "./rpc.ts";
+import { Samples } from "./stats.ts";
 import { measureUsage } from "./usage.ts";
 
 /** The server's state at one moment of a broadcast. */
@@ -42,8 +44,10 @@ const methods = {
       roomGraceMs: z.number().optional(),
       /** Connections the kernel may hold until Node accepts them. Node's default is 511. */
       backlog: z.number().optional(),
+      /** Share rooms through this Redis. Without it, they stay in this process. */
+      redisUrl: z.string().optional(),
     }),
-    async ({ highWaterMarkBytes, replayBufferSize, roomGraceMs, backlog }) => {
+    async ({ highWaterMarkBytes, replayBufferSize, roomGraceMs, backlog, redisUrl }) => {
       const http = createServer();
       http.listen({ port: 0, host: HOST, ...(backlog === undefined ? {} : { backlog }) });
       await once(http, "listening");
@@ -54,6 +58,7 @@ const methods = {
         ...(highWaterMarkBytes === undefined ? {} : { highWaterMarkBytes }),
         ...(replayBufferSize === undefined ? {} : { replayBufferSize }),
         ...(roomGraceMs === undefined ? {} : { roomGraceMs }),
+        ...(redisUrl === undefined ? {} : { adapter: redisAdapter({ url: redisUrl }) }),
         onRejoin: (report) => rejoins.push(report),
       });
       return `ws://${HOST}:${server.port}`;
@@ -72,7 +77,7 @@ const methods = {
 
   /**
    * Broadcast to each room `perSecond` times a second. Rooms take turns, so the events are
-   * spread evenly over each second.
+   * spread evenly over each second. Several servers can split the events between them.
    */
   broadcast: method(
     z.object({
@@ -80,12 +85,14 @@ const methods = {
       perSecond: z.number(),
       bytes: z.number(),
       seconds: z.number(),
+      /** This server sends every `of`th event, starting with number `index`. */
+      share: z.object({ index: z.number(), of: z.number() }).default({ index: 0, of: 1 }),
     }),
-    async ({ rooms, perSecond, bytes, seconds }) => {
+    async ({ rooms, perSecond, bytes, seconds, share }) => {
       const { broadcast, metrics } = running();
       const pad = "x".repeat(bytes);
-      const total = Math.round(rooms * perSecond * seconds);
-      const everyMs = 1000 / (rooms * perSecond);
+      const total = Math.round((rooms * perSecond * seconds) / share.of);
+      const everyMs = (1000 * share.of) / (rooms * perSecond);
       const used = measureUsage();
       const start = nowMs();
       let sent = 0;
@@ -105,7 +112,8 @@ const methods = {
           // Stamped with the time it was due, not the time it went out. A server that falls
           // behind sends late, and stamping it late too would hide exactly that delay.
           const sentAt = start + sent * everyMs;
-          broadcast(roomName(sent % rooms), "tick", { sentAt, pad });
+          const room = roomName((sent * share.of + share.index) % rooms);
+          void broadcast(room, "tick", { sentAt, pad });
           sent += 1;
         }
         const wait = start + sent * everyMs - nowMs();
@@ -124,8 +132,38 @@ const methods = {
     ({ rooms, count, bytes }) => {
       const pad = "x".repeat(bytes);
       for (let i = 0; i < count * rooms; i++) {
-        running().broadcast(roomName(i % rooms), "tick", { sentAt: nowMs(), pad });
+        void running().broadcast(roomName(i % rooms), "tick", { sentAt: nowMs(), pad });
       }
+    },
+  ),
+
+  /**
+   * Broadcast to each room as fast as the adapter hands out seqs, with `inFlight` broadcasts
+   * waiting for theirs at any time. Resolves with how long each one waited.
+   */
+  flood: method(
+    z.object({
+      rooms: z.number(),
+      inFlight: z.number(),
+      bytes: z.number(),
+      seconds: z.number(),
+    }),
+    async ({ rooms, inFlight, bytes, seconds }) => {
+      const { broadcast } = running();
+      const pad = "x".repeat(bytes);
+      const waits = new Samples();
+      const used = measureUsage();
+      const end = nowMs() + seconds * 1000;
+      let next = 0;
+      const keepSending = async () => {
+        for (let sentAt = nowMs(); sentAt < end; sentAt = nowMs()) {
+          const seq = await broadcast(roomName(next++ % rooms), "tick", { sentAt, pad });
+          if (seq === 0) throw new Error("the room is gone");
+          waits.add(nowMs() - sentAt);
+        }
+      };
+      await Promise.all(Array.from({ length: inFlight }, keepSending));
+      return { waits: waits.take(), ...used() };
     },
   ),
 
