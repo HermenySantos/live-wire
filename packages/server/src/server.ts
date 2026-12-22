@@ -23,8 +23,11 @@ import {
   type HookVerdict,
   type JoinAttempt,
   type JoinVerdict,
+  type ModerationRecord,
+  type ModerationStep,
 } from "./hooks.ts";
 import { Inbox } from "./inbox.ts";
+import type { PendingItem } from "./moderation-queue.ts";
 import { type DeliveryCounters, Outbox } from "./outbox.ts";
 import { RoomRegistry } from "./rooms.ts";
 
@@ -114,8 +117,16 @@ export interface LiveWireServerOptions<E extends EventMap> {
    */
   readonly onEmit?: (attempt: EmitAttempt<E>) => HookVerdict;
   /**
-   * Called when `onJoin` or `onEmit` throws or rejects. The attempt is refused, and the client
-   * is not told why. Defaults to `console.error`. Do not throw from it.
+   * Called for every moderated event when it enters the queue and when it is approved or
+   * rejected. Write it to your own storage to have an audit log: live-wire keeps none. It may
+   * be async, but nothing waits for it, so a failed write does not undo a decision. Not called
+   * for refused emits, or when a room and its queue expire.
+   */
+  readonly onModeration?: (record: ModerationRecord<E>) => void | Promise<void>;
+  /**
+   * Called when `onJoin`, `onEmit` or `onModeration` throws or rejects. After a failed `onJoin`
+   * or `onEmit` the attempt is refused, and the client is not told why. Defaults to
+   * `console.error`. Do not throw from it.
    */
   readonly onHookError?: (error: unknown) => void;
   /** Clock used for envelope timestamps. Injectable for tests. */
@@ -179,7 +190,8 @@ export async function createLiveWireServer<E extends EventMap>(
     maxPendingPerRoom = 1000,
     onJoin,
     onEmit,
-    onHookError = (error) => console.error("live-wire: a hook failed, so it refused", error),
+    onModeration,
+    onHookError = (error) => console.error("live-wire: a hook failed", error),
     now = Date.now,
   } = options;
   // Zero or NaN would quietly turn a limit off: `ws` reads maxPayload 0 as "no limit".
@@ -245,6 +257,14 @@ export async function createLiveWireServer<E extends EventMap>(
     const event = { roomId, seq, type, policy: events.delivery(type), frame };
     for (const member of room.members) member.outbox.deliver(event);
     return seq;
+  }
+
+  function report(roomId: string, item: PendingItem, at: number, step: ModerationStep): void {
+    if (!onModeration) return;
+    const { id, type, data, submittedBy } = item;
+    // `data` was matched to `type` when it was decoded, which TypeScript cannot follow here.
+    const record = { roomId, id, type, data, at, submittedBy, ...step } as ModerationRecord<E>;
+    void ask(onModeration, record, onHookError);
   }
 
   wss.on("connection", (socket, request) => {
@@ -328,7 +348,8 @@ export async function createLiveWireServer<E extends EventMap>(
     function submit(roomId: string, type: EventName<E>, data: unknown): void {
       const room = rooms.get(roomId);
       if (!room) return;
-      if (!room.queue.add({ type, data, ts: now(), submittedBy: request })) {
+      const item = room.queue.add({ type, data, ts: now(), submittedBy: request });
+      if (!item) {
         send({
           v: PROTOCOL_VERSION,
           kind: "error",
@@ -338,6 +359,7 @@ export async function createLiveWireServer<E extends EventMap>(
         });
         return;
       }
+      report(roomId, item, item.ts, { action: "submitted" });
       for (const moderator of room.moderators) moderator.outbox.continueFeeds();
     }
 
@@ -357,8 +379,13 @@ export async function createLiveWireServer<E extends EventMap>(
         refuse("not_pending", "This event has already been decided, or the queue was lost");
         return;
       }
-      // The queue holds only what `submit` put in, so the type is one of this registry's.
-      if (decision === "approve") fanOut(roomId, item.type as EventName<E>, item.data);
+      if (decision === "approve") {
+        // The queue holds only what `submit` put in, so the type is one of this registry's.
+        const seq = fanOut(roomId, item.type as EventName<E>, item.data);
+        report(roomId, item, now(), { action: "approved", decidedBy: request, seq });
+      } else {
+        report(roomId, item, now(), { action: "rejected", decidedBy: request });
+      }
       for (const moderator of room.moderators) moderator.outbox.resolve(roomId, item);
     }
 

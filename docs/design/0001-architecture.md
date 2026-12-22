@@ -332,8 +332,14 @@ so ordering reflects the approval order, which is what audiences actually see.
 - All moderators share one queue on the server, and each connection keeps only its position in
   it. `pending` frames are sent as the socket drains, up to half the high-water mark, as in a
   replay. Otherwise a long queue would disconnect exactly the person who has to shorten it.
+- The audit log is a callback. `onModeration` gets every submission, approval and rejection,
+  with the requests of the sender and the moderator, and the application writes it where it
+  wants. Keeping a log in live-wire would make it a database, which is a non-goal. Nothing
+  waits for the callback, so a slow or failing log cannot hold up a live event. The cost is
+  that a decision can take effect without its record; the failure goes to `onHookError`.
 - The queue lives in memory with its room. It survives the sender leaving, but not a server
-  restart, nor the end of the grace period of a room that everyone has left.
+  restart, nor the end of the grace period of a room that everyone has left. In the audit log
+  that is a submission without a decision.
 
 ### Scaling path
 
