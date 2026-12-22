@@ -89,6 +89,32 @@ describe("client replay", () => {
     ]);
   });
 
+  it("sends the epoch its seq belongs to, and follows the room to a new one", async () => {
+    const { client, socket } = setup();
+    await client.ready;
+    void client.join("r", { sinceSeq: 7, epoch: "old" });
+    expect(client.epoch("r")).toBe("old");
+    socket.receive({ ...joined(9), epoch: "new" });
+    socket.receive({
+      v: 1,
+      kind: "error",
+      code: "replay_unavailable",
+      message: "gone",
+      roomId: "r",
+    });
+    expect(client.epoch("r")).toBe("new");
+    expect(client.lastSeq("r")).toBe(9);
+
+    socket.receive(event(11, 11)); // a gap, so the client asks for a replay
+    expect(sentFrames(socket)).toEqual([
+      { v: 1, kind: "join", roomId: "r", sinceSeq: 7, epoch: "old" },
+      { v: 1, kind: "join", roomId: "r", sinceSeq: 9, epoch: "new" },
+    ]);
+
+    socket.receive({ v: 1, kind: "left", roomId: "r" });
+    expect(client.epoch("r")).toBeUndefined();
+  });
+
   it("holds back events after a gap and rejoins once from the last seq seen", async () => {
     const { client, socket } = setup();
     await client.ready;
