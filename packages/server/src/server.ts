@@ -51,9 +51,15 @@ export interface LiveWireServerOptions<E extends EventMap> {
   /** Attach to an existing HTTP server instead of opening a port. */
   readonly server?: HttpServer;
   readonly path?: string;
-  /** Maximum incoming frame size in bytes. Defaults to 64 KiB. */
+  /**
+   * Maximum size of an incoming frame in bytes, envelope included. Defaults to 64 KiB. A
+   * larger frame closes the connection with code 1009.
+   */
   readonly maxPayloadBytes?: number;
-  /** Maximum rooms a single connection may join. Defaults to 32. */
+  /**
+   * Maximum rooms a single connection may be in at once. Defaults to 32. A join over the
+   * limit gets a `too_many_rooms` error, and the connection keeps the rooms it has.
+   */
   readonly maxRoomsPerConnection?: number;
   /** Event frames each room keeps for replay on rejoin. Defaults to 1,000. */
   readonly replayBufferSize?: number;
@@ -127,10 +133,12 @@ export async function createLiveWireServer<E extends EventMap>(
     highWaterMarkBytes = 1024 * 1024,
     now = Date.now,
   } = options;
-  if (!Number.isInteger(highWaterMarkBytes) || highWaterMarkBytes < 1) {
-    throw new RangeError(
-      `highWaterMarkBytes must be a positive integer, got ${highWaterMarkBytes}`,
-    );
+  // Zero or NaN would quietly turn a limit off: `ws` reads maxPayload 0 as "no limit".
+  const limits = { maxPayloadBytes, maxRoomsPerConnection, highWaterMarkBytes };
+  for (const [name, value] of Object.entries(limits)) {
+    if (!Number.isInteger(value) || value < 1) {
+      throw new RangeError(`${name} must be a positive integer, got ${value}`);
+    }
   }
 
   const rooms = new RoomRegistry<Connection>({ replayBufferSize, graceMs: roomGraceMs });

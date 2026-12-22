@@ -56,8 +56,7 @@ Server to client:
 | `error`   | `v`, `code`, `message`, `roomId?`                            |
 
 - `v` is the protocol version. A breaking change bumps it. See "Version negotiation".
-- `roomId` is 1 to 128 characters from `[A-Za-z0-9_.:-]`, safe to use as a Redis key or
-  broker subject without escaping.
+- `roomId` is 1 to 128 characters from `[A-Za-z0-9_.:-]`. See "Limits".
 - `seq` is a per-room integer assigned by whichever node owns the room. It starts at 1 and
   increases by exactly 1 per event.
 - `epoch` names one run of a room's `seq` counter. It is a random string that the server picks
@@ -94,6 +93,28 @@ is for logs, and is kept short however bad the input was.
   send an error frame there, because the rest of the connection is unreadable.
 - The client checks room ids, join options and payloads before sending, and fails the call
   itself. A malformed join would otherwise wait for an answer that cannot name its room.
+
+### Limits
+
+| limit                      | value                         | over the limit              |
+| -------------------------- | ----------------------------- | --------------------------- |
+| incoming frame             | 64 KiB (`maxPayloadBytes`)    | connection closed with 1009 |
+| rooms per connection       | 32 (`maxRoomsPerConnection`)  | `too_many_rooms`            |
+| bytes waiting for a client | 1 MiB (`highWaterMarkBytes`)  | see Back-pressure           |
+| room id                    | 1 to 128 of `[A-Za-z0-9_.:-]` | `invalid_envelope`          |
+| event name                 | 1 to 64 characters            | `defineEvents` throws       |
+| payload nesting            | 64 arrays and objects         | `invalid_payload`           |
+
+- The first three are server options. The rest are part of the protocol, because both ends
+  check them and must agree.
+- The frame limit counts UTF-8 bytes of the whole frame, envelope included. It is enforced by
+  `ws` before the frame is held in memory. 64 KiB is far above a chat message or a vote, and
+  small enough that a crowd of clients cannot fill memory with half-sent frames.
+- The room limit counts rooms the connection is in now. Joining one of them again is free.
+- Frames from the server have no size limit of their own. The application controls what it
+  broadcasts, and the high-water mark bounds what can wait for one client.
+- Room ids are case-sensitive. No characters need escaping in a Redis key or a URL path. `.`
+  separates tokens in a NATS subject, so a broker adapter has to account for it.
 
 ### Version negotiation
 
@@ -216,8 +237,7 @@ is for logs, and is kept short however bad the input was.
   load test will check the default.
 - `server.metrics()` reports queue depth and the totals of dropped events, coalesced events
   and slow disconnects.
-- Incoming frames are capped by `maxPayloadBytes` at the `ws` layer, and emits per connection
-  will be rate limited.
+- Emits per connection will be rate limited.
 
 ### Moderation
 
