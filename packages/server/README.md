@@ -2,7 +2,7 @@
 
 Minimal typed WebSocket server on `ws`: rooms, join and leave, per-room sequenced fan-out,
 replay on rejoin, back-pressure, authorization hooks and a moderation queue.
-See the [root README](../../README.md).
+See the [root README](https://github.com/HermenySantos/live-wire/blob/main/README.md).
 
 ## Limits
 
@@ -62,12 +62,12 @@ const server = await createLiveWireServer({ events, server: http });
 ```
 
 `replayBufferSize` (default 1,000) should be at least the events per second in a room, times the
-longest outage to cover in seconds plus 10. See [the load test](../../docs/load-test.md).
+longest outage to cover in seconds plus 10. See [the load test](https://github.com/HermenySantos/live-wire/blob/main/docs/load-test.md).
 
 ## Several servers
 
 - `adapter` says where rooms keep their order, replay buffer and queue. The default is this process.
-  [`@live-wire/redis`](../redis) and [`@live-wire/nats`](../nats) share them between servers.
+  [`@live-wire/redis`](https://github.com/HermenySantos/live-wire/tree/main/packages/redis) and [`@live-wire/nats`](https://github.com/HermenySantos/live-wire/tree/main/packages/nats) share them between servers.
 - `broadcast` returns a promise of the event's seq. It resolves with 0 if the room does not exist. If
   the adapter fails, it rejects and `onAdapterError` is called, so you may leave it unawaited.
 - `Adapter` is an interface that you can implement. `test/adapter-contract.ts` tests what the server

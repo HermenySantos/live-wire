@@ -1,6 +1,6 @@
 # @live-wire/nats
 
-Run [`@live-wire/server`](../server) in several processes, with rooms kept in
+Run [`@live-wire/server`](https://github.com/HermenySantos/live-wire/tree/main/packages/server) in several processes, with rooms kept in
 [NATS JetStream](https://docs.nats.io/nats-concepts/jetstream). A room can have members on all of
 them, with one order of events, one history and one moderation queue, and it survives a restart of
 NATS.
@@ -18,7 +18,7 @@ const server = await createLiveWireServer({
 ```
 
 NATS has to be 2.11 or later, started with JetStream (`nats-server -js`). Not sure whether you want this
-or [`@live-wire/redis`](../redis)? See [Memory, Redis or NATS](../../docs/choosing-an-adapter.md).
+or [`@live-wire/redis`](https://github.com/HermenySantos/live-wire/tree/main/packages/redis)? See [Memory, Redis or NATS](https://github.com/HermenySantos/live-wire/blob/main/docs/choosing-an-adapter.md).
 
 ## Options
 
@@ -44,7 +44,7 @@ or [`@live-wire/redis`](../redis)? See [Memory, Redis or NATS](../../docs/choosi
   by `id`: the `submitted` one always has it.
 - Streams of expired rooms are deleted within about two minutes, by any server that is running.
 
-The design, and what happens when NATS loses data, are in [ADR 0003](../../docs/design/0003-nats.md).
+The design, and what happens when NATS loses data, are in [ADR 0003](https://github.com/HermenySantos/live-wire/blob/main/docs/design/0003-nats.md).
 
 ## Tests
 
