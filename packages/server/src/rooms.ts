@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { ReplayBuffer } from "./replay-buffer.ts";
 
 /**
@@ -8,6 +9,8 @@ import { ReplayBuffer } from "./replay-buffer.ts";
  */
 export interface Room<C> {
   readonly id: string;
+  /** Random per room object, so seqs from before a restart or expiry are recognized. */
+  readonly epoch: string;
   readonly members: Set<C>;
   /** Last sequence number issued in this room. 0 means nothing has been sent yet. */
   seq: number;
@@ -45,7 +48,7 @@ export class RoomRegistry<C> {
     let room = this.#rooms.get(roomId);
     if (!room) {
       const replay = new ReplayBuffer(this.#options.replayBufferSize);
-      room = { id: roomId, members: new Set(), seq: 0, replay };
+      room = { id: roomId, epoch: randomUUID(), members: new Set(), seq: 0, replay };
       this.#rooms.set(roomId, room);
     }
     room.members.add(client);
