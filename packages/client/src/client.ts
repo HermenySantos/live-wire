@@ -145,6 +145,11 @@ export interface LiveWireClient<E extends EventMap> {
    */
   isModerator(roomId: string): boolean;
   /**
+   * What waits in the room's moderation queue now, oldest first, or undefined if this client is
+   * not a moderator there. The same array until the queue changes, so it can be compared.
+   */
+  pending(roomId: string): readonly PendingEvent<E>[] | undefined;
+  /**
    * Called with the room's whole moderation queue on every change, for moderators only. After
    * a join or reconnect the queue is empty first and then fills up one event at a time, so
    * draw at most once per frame. Returns an unsubscribe function.
@@ -216,8 +221,8 @@ export function createLiveWireClient<E extends EventMap>(
   const epochByRoom = new Map<string, string>();
   /** The seq from the latest `joined` per room, so `replay_unavailable` knows where live resumes. */
   const joinedSeqByRoom = new Map<string, number>();
-  /** The moderation queue of each room this client moderates, by event id, oldest first. */
-  const pendingByRoom = new Map<string, Map<string, PendingEvent<E>>>();
+  /** The moderation queue of each room this client moderates, oldest first. Never mutated. */
+  const pendingByRoom = new Map<string, readonly PendingEvent<E>[]>();
   const pendingHandlers = new Set<(queue: PendingQueue<E>) => void>();
   /** Rooms with a gap-triggered rejoin in flight, so a burst of gaps sends one request. */
   const replaying = new Set<string>();
@@ -294,14 +299,26 @@ export function createLiveWireClient<E extends EventMap>(
   }
 
   function reportPending(roomId: string): void {
-    const items = [...(pendingByRoom.get(roomId)?.values() ?? [])];
+    const items = pendingByRoom.get(roomId) ?? [];
     for (const handler of pendingHandlers) handler({ roomId, items });
   }
 
   function addPending(envelope: PendingEnvelope<E>): void {
     const { roomId, id, ts, type, data } = envelope;
+    const queue = pendingByRoom.get(roomId);
+    if (!queue || queue.some((item) => item.id === id)) return;
     // `data` was matched to `type` by the decoder, which TypeScript cannot follow here.
-    pendingByRoom.get(roomId)?.set(id, { id, ts, type, data } as PendingEvent<E>);
+    pendingByRoom.set(roomId, [...queue, { id, ts, type, data } as PendingEvent<E>]);
+    reportPending(roomId);
+  }
+
+  function removePending(roomId: string, id: string): void {
+    const queue = pendingByRoom.get(roomId);
+    if (!queue?.some((item) => item.id === id)) return;
+    pendingByRoom.set(
+      roomId,
+      queue.filter((item) => item.id !== id),
+    );
     reportPending(roomId);
   }
 
@@ -401,7 +418,7 @@ export function createLiveWireClient<E extends EventMap>(
         if (message.epoch !== undefined) epochByRoom.set(message.roomId, message.epoch);
         // Every join is a fresh decision about the role, and the server sends the queue again.
         const wasModerator = pendingByRoom.delete(message.roomId);
-        if (message.moderator) pendingByRoom.set(message.roomId, new Map());
+        if (message.moderator) pendingByRoom.set(message.roomId, []);
         if (message.moderator || wasModerator) reportPending(message.roomId);
         const waiters = pendingJoins.get(message.roomId) ?? [];
         pendingJoins.delete(message.roomId);
@@ -420,7 +437,7 @@ export function createLiveWireClient<E extends EventMap>(
         addPending(message);
         return;
       case "resolved":
-        if (pendingByRoom.get(message.roomId)?.delete(message.id)) reportPending(message.roomId);
+        removePending(message.roomId, message.id);
         return;
       case "left":
         forgetRoom(message.roomId);
@@ -537,6 +554,9 @@ export function createLiveWireClient<E extends EventMap>(
     },
     isModerator(roomId) {
       return pendingByRoom.has(roomId);
+    },
+    pending(roomId) {
+      return pendingByRoom.get(roomId);
     },
     onPending(handler) {
       pendingHandlers.add(handler);
