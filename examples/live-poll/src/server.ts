@@ -15,10 +15,15 @@ export async function startPollServer(port = 0): Promise<LiveWireServer<PollEven
     number
   >;
 
-  const server = await createLiveWireServer({ events: pollEvents, port });
+  const server = await createLiveWireServer({
+    events: pollEvents,
+    port,
+    // Only this server announces results. Without this, any voter could send fake ones.
+    onEmit: ({ type }) => type === "vote",
+  });
 
-  // Tally by listening as an ordinary client on the same room. Server-side event
-  // hooks (onEmit) arrive with the moderation queue in week 7.
+  // Tally by listening as an ordinary client on the same room. `onEmit` is not the place for
+  // it: it decides whether a vote may happen, before the vote has a place in the room's order.
   const tally = createLiveWireClient({
     url: `ws://127.0.0.1:${server.port}`,
     events: pollEvents,

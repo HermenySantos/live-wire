@@ -198,6 +198,39 @@ describe("client reconnect", () => {
     expect(sent(socketAt(1))).toEqual([]);
   });
 
+  it("leaves a room it is no longer allowed in, but not over a refused emit", async () => {
+    const { client } = setup();
+    const errors: string[] = [];
+    client.onError(({ code }) => errors.push(code));
+    socketAt(0).open();
+    const join = client.join("a");
+    socketAt(0).receive({ v: 1, kind: "joined", roomId: "a", seq: 0 });
+    await join;
+    const refuse = (code: string) =>
+      socketAt(0).receive({ v: 1, kind: "error", code, message: "no", roomId: "a" });
+
+    refuse("emit_forbidden");
+    expect(client.lastSeq("a")).toBe(0);
+    socketAt(0).receive({
+      v: 1,
+      kind: "event",
+      roomId: "a",
+      seq: 1,
+      ts: 0,
+      type: "ping",
+      data: { n: 1 },
+    });
+    expect(client.lastSeq("a")).toBe(1);
+
+    refuse("join_forbidden");
+    expect(client.lastSeq("a")).toBe(0);
+    expect(errors).toEqual(["emit_forbidden", "join_forbidden"]);
+    socketAt(0).drop();
+    vi.advanceTimersByTime(1000);
+    socketAt(1).open();
+    expect(sent(socketAt(1))).toEqual([]);
+  });
+
   it("throws on emit while offline instead of queueing", () => {
     const { client } = setup();
     socketAt(0).open();

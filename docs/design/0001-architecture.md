@@ -84,6 +84,8 @@ is for logs, and is kept short however bad the input was.
 | `invalid_payload`     | `data` fails the event's schema or depth     | stays open |
 | `not_in_room`         | an emit to a room that was not joined        | stays open |
 | `too_many_rooms`      | a join over the limit per connection         | stays open |
+| `join_forbidden`      | `onJoin` refused, see Authorization          | stays open |
+| `emit_forbidden`      | `onEmit` refused, see Authorization          | stays open |
 | `replay_unavailable`  | see Ordering and replay                      | stays open |
 
 - `roomId` is set when the envelope was valid, so an application can tell which room an error
@@ -93,6 +95,32 @@ is for logs, and is kept short however bad the input was.
   send an error frame there, because the rest of the connection is unreadable.
 - The client checks room ids, join options and payloads before sending, and fails the call
   itself. A malformed join would otherwise wait for an answer that cannot name its room.
+
+### Authorization
+
+- The application decides who may do what, in two server callbacks. `onJoin` is asked about
+  every join and `onEmit` about every valid emit from a member. Both get the HTTP request that
+  opened the connection, which carries the cookies, headers and URL. Both may be async.
+- A callback instead of signed room tokens that the server verifies. A callback can use
+  whatever sessions the application already has, can look at the payload, and can change its
+  answer at any time. An application that wants tokens can verify them inside the callback,
+  while the reverse is not possible. The cost is a lookup per join, at the moment when a room
+  goes live, where a token needs only a signature check. The application can cache per
+  connection, because the request object stays the same. To revisit if the week 8 load test
+  shows that joins are the bottleneck.
+- Only the answer `true` allows. A hook that throws, rejects or answers anything else refuses,
+  so a broken check lets nobody in. The error goes to `onHookError` on the server, and the
+  client is not told about it.
+- A temporary failure in a hook is therefore a refusal too, and the client does not retry it.
+  A hook that depends on a service that can blink should retry inside the hook.
+- `onJoin` also runs on the rejoins that a client sends after a drop or a gap, so access that
+  was taken away ends at the next rejoin. A member that is refused leaves the room. Nothing
+  removes a member between joins yet.
+- The two refusals have separate codes, because a refused join ends the client's membership
+  and a refused emit does not. The client drops a room it is refused, and does not ask for it
+  again when it reconnects.
+- Without hooks everything is allowed, so any member can send any event type, including ones
+  the application meant for the server only. `server.broadcast` is trusted and skips `onEmit`.
 
 ### Limits
 
@@ -136,6 +164,30 @@ is for logs, and is kept short however bad the input was.
 - Adding an optional field, a frame kind, an error code or an event type does not bump `v`.
   Peers ignore a field they do not know, and report a frame they do not know and carry on.
   Removing or changing the meaning of anything does bump it.
+
+### Ordering guarantees
+
+1. **One order per room.** Every member sees a room's events in `seq` order. A member may miss
+   events (see Back-pressure and `replay_unavailable`), but never sees two in a different order
+   from anyone else.
+2. **A connection's own order is kept.** Its frames are handled one at a time, in the order
+   they arrived, even when a hook is async. Two emits keep their order, an emit sent right
+   after a `join` is checked after that join, and frames sent before a disconnect still count.
+3. **Between connections, acceptance decides.** An emit gets its `seq` when `onEmit` has allowed
+   it, not when it was sent or received. An emit with a quick check can overtake one with a slow
+   check. `server.broadcast` is accepted at once and can overtake too.
+4. **A refused emit leaves no trace.** It gets no `seq`, so there is no hole to replay.
+
+Not guaranteed: any order between rooms, any order between an old connection and the one that
+replaces it, or that `ts` never goes backwards (it follows the server's clock).
+
+- Handling one frame at a time means a slow hook for one room also delays the same connection's
+  other rooms. Per-room queues would avoid that, but a join counts against a limit over all
+  rooms, and "in the order you sent them" is easier to rely on. Other connections never wait.
+- While a hook is pending, the server stops reading from that connection. A client that keeps
+  sending fills its own buffers, and the server holds only the frames it had already read.
+- A hook that never settles blocks its own connection for good, so hooks need their own
+  timeouts.
 
 ### Ordering and replay
 
@@ -275,8 +327,7 @@ application code is identical at every stage.
 
 - Owner-per-room versus Redis `INCR` for sequencing in stage 2. Decide in week 9 with data.
 - Should the client expose an async iterator API alongside `on`?
-- How should authorization hook into `join` and `emit`: a server callback, or signed room
-  tokens that the server verifies?
+- Should the server be able to remove a member between joins, for example a banned user?
 - What is the right default replay window for mobile clients on flaky networks?
 - NATS JetStream or Kafka for stage 3? NATS is lighter to run; Kafka is more common in larger
   organizations.
