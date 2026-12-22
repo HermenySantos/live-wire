@@ -1,0 +1,16 @@
+{
+  // Shared by packages/*/tsconfig.build.json. The root tsconfig.json only checks types.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    // Turns "./codec.ts" into "./codec.js" in the output.
+    "rewriteRelativeImportExtensions": true,
+    // Build against what the other packages publish, not their sources. pnpm builds them first.
+    "paths": { "@live-wire/*": ["./packages/*/dist/index.d.ts"] },
+    "declaration": true,
+    "sourceMap": true,
+    "inlineSources": true,
+    "types": []
+  }
+}

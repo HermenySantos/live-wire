@@ -2,21 +2,59 @@
   "name": "@live-wire/redis",
   "version": "0.0.0",
   "description": "Redis adapter for live-wire: rooms with members on several server processes.",
+  "keywords": [
+    "websocket",
+    "realtime",
+    "typescript",
+    "live-wire",
+    "redis",
+    "pubsub"
+  ],
+  "homepage": "https://github.com/HermenySantos/live-wire/tree/main/packages/redis#readme",
+  "bugs": "https://github.com/HermenySantos/live-wire/issues",
   "license": "MIT",
+  "author": "Hermenegildo Santos",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HermenySantos/live-wire.git",
+    "directory": "packages/redis"
+  },
   "type": "module",
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts"
   },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "pnpm build"
+  },
   "dependencies": {
-    "@live-wire/core": "workspace:*",
-    "@live-wire/server": "workspace:*",
-    "@redis/client": "^6.4.0",
+    "@live-wire/core": "workspace:^",
+    "@live-wire/server": "workspace:^",
+    "@redis/client": "^6.4.0"
+  },
+  "peerDependencies": {
     "zod": "^4.1.0"
   },
   "devDependencies": {
-    "@live-wire/client": "workspace:*",
+    "@live-wire/client": "workspace:^",
     "@types/ws": "^8.18.0",
-    "ws": "^8.18.0"
+    "ws": "^8.18.0",
+    "zod": "^4.1.0"
   }
 }

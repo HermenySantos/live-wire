@@ -2,22 +2,60 @@
   "name": "@live-wire/nats",
   "version": "0.0.0",
   "description": "NATS JetStream adapter for live-wire: rooms on several server processes, replayed from the broker.",
+  "keywords": [
+    "websocket",
+    "realtime",
+    "typescript",
+    "live-wire",
+    "nats",
+    "jetstream"
+  ],
+  "homepage": "https://github.com/HermenySantos/live-wire/tree/main/packages/nats#readme",
+  "bugs": "https://github.com/HermenySantos/live-wire/issues",
   "license": "MIT",
+  "author": "Hermenegildo Santos",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HermenySantos/live-wire.git",
+    "directory": "packages/nats"
+  },
   "type": "module",
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts"
   },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "pnpm build"
+  },
   "dependencies": {
-    "@live-wire/core": "workspace:*",
-    "@live-wire/server": "workspace:*",
+    "@live-wire/core": "workspace:^",
+    "@live-wire/server": "workspace:^",
     "@nats-io/jetstream": "~3.4.0",
-    "@nats-io/transport-node": "~3.4.0",
+    "@nats-io/transport-node": "~3.4.0"
+  },
+  "peerDependencies": {
     "zod": "^4.1.0"
   },
   "devDependencies": {
-    "@live-wire/client": "workspace:*",
+    "@live-wire/client": "workspace:^",
     "@types/ws": "^8.18.0",
-    "ws": "^8.18.0"
+    "ws": "^8.18.0",
+    "zod": "^4.1.0"
   }
 }
