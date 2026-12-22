@@ -50,17 +50,43 @@ export interface LiveWireError {
   readonly roomId?: string;
 }
 
+export interface JoinOptions {
+  /**
+   * Ask the server to replay every event after this seq, for example the seq of an app
+   * snapshot. Only used for a room this client is not already tracking: a tracked room
+   * always rejoins from its own `lastSeq`, so a lower value cannot cause duplicates.
+   */
+  readonly sinceSeq?: number;
+}
+
+/** The server could not replay the events a rejoin asked for. */
+export interface ResyncNeeded {
+  readonly roomId: string;
+  /** The room's seq when the join was accepted. Live events continue after it. */
+  readonly seq: number;
+}
+
 export interface LiveWireClient<E extends EventMap> {
   /** Resolves when the socket is open. */
   readonly ready: Promise<void>;
-  /** Join a room. Resolves with the room's current seq once the server confirms. */
-  join(roomId: string): Promise<{ seq: number }>;
+  /**
+   * Join a room. Resolves with the room's current seq once the server confirms.
+   * Rejoining a room the client already tracks sends its `lastSeq`, so the server replays
+   * whatever was missed. See ADR 0001, "Ordering and replay".
+   */
+  join(roomId: string, options?: JoinOptions): Promise<{ seq: number }>;
   leave(roomId: string): void;
   /** Validate locally, then send. Throws a TypeError on an invalid payload. */
   emit<K extends EventName<E>>(roomId: string, type: K, data: EventInput<E, K>): void;
   /** Subscribe to one event type. Returns an unsubscribe function. */
   on<K extends EventName<E>>(type: K, handler: EventHandler<E, K>): () => void;
   onError(handler: (error: LiveWireError) => void): () => void;
+  /**
+   * Called when a rejoin cannot be replayed (`replay_unavailable`). The app should reload
+   * the room's state from a snapshot at least as fresh as `seq`. Events after `seq` keep
+   * arriving and are delivered as usual. Returns an unsubscribe function.
+   */
+  onResync(handler: (resync: ResyncNeeded) => void): () => void;
   /** Highest seq seen for a room, or 0. Used for gap detection and replay. */
   lastSeq(roomId: string): number;
   close(): void;
@@ -88,8 +114,13 @@ export function createLiveWireClient<E extends EventMap>(
 
   const handlers = new Map<string, Set<(data: unknown, meta: EventMeta) => void>>();
   const errorHandlers = new Set<(error: LiveWireError) => void>();
+  const resyncHandlers = new Set<(resync: ResyncNeeded) => void>();
   const pendingJoins = new Map<string, Array<(result: { seq: number }) => void>>();
   const seqByRoom = new Map<string, number>();
+  /** The seq from the latest `joined` per room, so `replay_unavailable` knows where live resumes. */
+  const joinedSeqByRoom = new Map<string, number>();
+  /** Rooms with a gap-triggered rejoin in flight, so a burst of gaps sends one request. */
+  const replaying = new Set<string>();
 
   // TODO(reconnect, week 3): wrap the socket in a reconnecting transport with jittered
   // exponential backoff, re-join every room on open, and send `sinceSeq` so the
@@ -109,11 +140,24 @@ export function createLiveWireClient<E extends EventMap>(
     for (const handler of errorHandlers) handler(error);
   }
 
+  function sendJoin(roomId: string, sinceSeq: number | undefined): void {
+    const join = { v: PROTOCOL_VERSION, kind: "join", roomId } as const;
+    sendRaw(sinceSeq === undefined ? join : { ...join, sinceSeq });
+  }
+
   function dispatch(envelope: EventEnvelope<E>): void {
-    const previous = seqByRoom.get(envelope.roomId) ?? 0;
-    // TODO(replay, week 4): if envelope.seq > previous + 1 there is a gap; request
-    // a replay instead of delivering out of order. Duplicates are dropped already.
-    if (envelope.seq <= previous) return;
+    const previous = seqByRoom.get(envelope.roomId);
+    // Duplicates (for example where a replay overlaps live events) are dropped.
+    if (previous !== undefined && envelope.seq <= previous) return;
+    if (previous !== undefined && envelope.seq > previous + 1) {
+      // A gap: never deliver out of order. Rejoin from the last seq seen; the replay
+      // brings the missing events and this one again, in order.
+      if (!replaying.has(envelope.roomId) && socket.readyState === OPEN) {
+        replaying.add(envelope.roomId);
+        sendJoin(envelope.roomId, previous);
+      }
+      return;
+    }
     seqByRoom.set(envelope.roomId, envelope.seq);
 
     const meta: EventMeta = { roomId: envelope.roomId, seq: envelope.seq, ts: envelope.ts };
@@ -132,6 +176,8 @@ export function createLiveWireClient<E extends EventMap>(
         dispatch(message);
         return;
       case "joined": {
+        replaying.delete(message.roomId);
+        joinedSeqByRoom.set(message.roomId, message.seq);
         if (!seqByRoom.has(message.roomId)) seqByRoom.set(message.roomId, message.seq);
         const waiters = pendingJoins.get(message.roomId) ?? [];
         pendingJoins.delete(message.roomId);
@@ -140,14 +186,26 @@ export function createLiveWireClient<E extends EventMap>(
       }
       case "left":
         seqByRoom.delete(message.roomId);
+        joinedSeqByRoom.delete(message.roomId);
+        replaying.delete(message.roomId);
         return;
-      case "error":
+      case "error": {
+        const joinedSeq = message.roomId ? joinedSeqByRoom.get(message.roomId) : undefined;
+        if (message.code === "replay_unavailable" && message.roomId && joinedSeq !== undefined) {
+          // Skip what cannot be replayed: live delivery resumes after the joined seq, and
+          // the app resyncs everything up to it from a snapshot.
+          seqByRoom.set(message.roomId, joinedSeq);
+          const resync = { roomId: message.roomId, seq: joinedSeq };
+          for (const handler of resyncHandlers) handler(resync);
+          return;
+        }
         reportError({
           code: message.code,
           message: message.message,
           ...(message.roomId ? { roomId: message.roomId } : {}),
         });
         return;
+      }
     }
   });
 
@@ -160,13 +218,18 @@ export function createLiveWireClient<E extends EventMap>(
 
   return {
     ready,
-    async join(roomId) {
+    async join(roomId, joinOptions = {}) {
       await ready;
       return new Promise((resolve) => {
         const waiters = pendingJoins.get(roomId) ?? [];
         waiters.push(resolve);
         pendingJoins.set(roomId, waiters);
-        sendRaw({ v: PROTOCOL_VERSION, kind: "join", roomId });
+        const tracked = seqByRoom.get(roomId);
+        if (tracked === undefined && joinOptions.sinceSeq !== undefined) {
+          // Start from the caller's snapshot so the replayed events are delivered.
+          seqByRoom.set(roomId, joinOptions.sinceSeq);
+        }
+        sendJoin(roomId, tracked ?? joinOptions.sinceSeq);
       });
     },
     leave(roomId) {
@@ -194,6 +257,12 @@ export function createLiveWireClient<E extends EventMap>(
       errorHandlers.add(handler);
       return () => {
         errorHandlers.delete(handler);
+      };
+    },
+    onResync(handler) {
+      resyncHandlers.add(handler);
+      return () => {
+        resyncHandlers.delete(handler);
       };
     },
     lastSeq(roomId) {

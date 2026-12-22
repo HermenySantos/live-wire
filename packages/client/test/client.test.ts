@@ -95,3 +95,76 @@ describe("client", () => {
     expect(() => client.emit("r", "ping", { n: "1" })).toThrow(TypeError);
   });
 });
+
+const sentFrames = (socket: FakeSocket): unknown[] => socket.sent.map((frame) => JSON.parse(frame));
+const joined = (seq: number) => ({ v: 1, kind: "joined", roomId: "r", seq });
+
+describe("client replay", () => {
+  it("sends sinceSeq only for an explicit snapshot or a room it already tracks", async () => {
+    const { client, socket } = setup();
+    void client.join("r");
+    await expect.poll(() => socket.sent.length).toBe(1);
+    socket.receive(joined(4));
+    socket.receive(event(5, 50));
+
+    void client.join("r");
+    void client.join("other", { sinceSeq: 7 });
+    await expect.poll(() => socket.sent.length).toBe(3);
+
+    expect(sentFrames(socket)).toEqual([
+      { v: 1, kind: "join", roomId: "r" },
+      { v: 1, kind: "join", roomId: "r", sinceSeq: 5 },
+      { v: 1, kind: "join", roomId: "other", sinceSeq: 7 },
+    ]);
+  });
+
+  it("holds back events after a gap and rejoins once from the last seq seen", async () => {
+    const { client, socket } = setup();
+    await client.ready;
+    const seen: number[] = [];
+    client.on("ping", (data) => seen.push(data.n));
+    socket.receive(joined(0));
+    socket.receive(event(1, 1));
+
+    socket.receive(event(3, 3));
+    socket.receive(event(4, 4));
+    expect(seen).toEqual([1]);
+    expect(sentFrames(socket)).toEqual([{ v: 1, kind: "join", roomId: "r", sinceSeq: 1 }]);
+
+    // The server answers with joined, then the replay; overlap with live is dropped.
+    socket.receive(joined(4));
+    for (const seq of [2, 3, 4]) socket.receive(event(seq, seq));
+    socket.receive(event(4, 4));
+    socket.receive(event(5, 5));
+    expect(seen).toEqual([1, 2, 3, 4, 5]);
+    expect(client.lastSeq("r")).toBe(5);
+  });
+
+  it("turns replay_unavailable into a resync and resumes after the joined seq", async () => {
+    const { client, socket } = setup();
+    await client.ready;
+    const seen: number[] = [];
+    const resyncs: unknown[] = [];
+    const errors: unknown[] = [];
+    client.on("ping", (data) => seen.push(data.n));
+    client.onResync((resync) => resyncs.push(resync));
+    client.onError((error) => errors.push(error));
+
+    void client.join("r", { sinceSeq: 2 });
+    await expect.poll(() => socket.sent.length).toBe(1);
+    socket.receive(joined(10));
+    socket.receive({
+      v: 1,
+      kind: "error",
+      code: "replay_unavailable",
+      message: "gone",
+      roomId: "r",
+    });
+    socket.receive(event(11, 11));
+
+    expect(resyncs).toEqual([{ roomId: "r", seq: 10 }]);
+    expect(errors).toEqual([]);
+    expect(seen).toEqual([11]);
+    expect(socket.sent).toHaveLength(1);
+  });
+});

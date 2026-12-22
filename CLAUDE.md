@@ -16,6 +16,7 @@ validates every WebSocket event on both server and client. See `README.md`, `ROA
 - `packages/client`: browser-first client. Uses the WHATWG WebSocket API only, never `ws`
   directly (tests inject `ws`).
 - `examples/live-poll`: runnable end-to-end example.
+- `examples/replay`: a client drops, misses events and rejoins with `sinceSeq`.
 
 Packages export TypeScript sources directly (`exports: ./src/index.ts`). A build step for
 publishing is planned for week 11.
@@ -25,7 +26,8 @@ publishing is planned for week 11.
 - `pnpm check`: typecheck, lint, test. Run it before saying a change is done.
 - `pnpm test` / `pnpm test:watch`: Vitest.
 - `pnpm format`: Biome format and safe lint fixes.
-- `pnpm example:poll`: run the example.
+- `pnpm example:poll`: run the poll example.
+- `pnpm example:replay`: run the replay demo.
 
 ## Conventions
 

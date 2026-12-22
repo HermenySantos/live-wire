@@ -90,3 +90,31 @@ describe("decode validation", () => {
     });
   });
 });
+
+describe("join with sinceSeq", () => {
+  it("round-trips a join that asks for replay", () => {
+    const join = { v: PROTOCOL_VERSION, kind: "join", roomId: "stage-1", sinceSeq: 41 } as const;
+    expect(decodeClientMessage(events, encode(join))).toEqual({ ok: true, value: join });
+  });
+
+  it("rejects a negative or fractional sinceSeq", () => {
+    for (const sinceSeq of [-1, 1.5]) {
+      const frame = JSON.stringify({ v: PROTOCOL_VERSION, kind: "join", roomId: "x", sinceSeq });
+      expect(decodeClientMessage(events, frame)).toMatchObject({
+        ok: false,
+        error: { code: "invalid_envelope" },
+      });
+    }
+  });
+
+  it("decodes a replay_unavailable error", () => {
+    const error = {
+      v: PROTOCOL_VERSION,
+      kind: "error",
+      code: "replay_unavailable",
+      message: "sinceSeq is outside the replay window",
+      roomId: "stage-1",
+    } as const;
+    expect(decodeServerMessage(events, encode(error))).toEqual({ ok: true, value: error });
+  });
+});

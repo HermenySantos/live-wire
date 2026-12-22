@@ -13,6 +13,21 @@ import {
 import { type WebSocket, WebSocketServer } from "ws";
 import { RoomRegistry } from "./rooms.ts";
 
+/** What happened on one `join` with `sinceSeq`. Reported through `onRejoin`. */
+export interface RejoinReport {
+  readonly roomId: string;
+  readonly sinceSeq: number;
+  /** The room's seq when the join was accepted. */
+  readonly roomSeq: number;
+  /** Events the client missed: `roomSeq - sinceSeq`. Negative when `sinceSeq` is ahead. */
+  readonly missed: number;
+  readonly outcome: "replayed" | "unavailable";
+  /** Frames sent in the replay. 0 when the client was caught up or replay was unavailable. */
+  readonly replayed: number;
+  /** Oldest seq still in the room's replay buffer, or undefined when it is empty. */
+  readonly oldestSeq: number | undefined;
+}
+
 export interface LiveWireServerOptions<E extends EventMap> {
   /** The shared event registry created with `defineEvents`. */
   readonly events: EventRegistry<E>;
@@ -26,6 +41,16 @@ export interface LiveWireServerOptions<E extends EventMap> {
   readonly maxPayloadBytes?: number;
   /** Maximum rooms a single connection may join. Defaults to 32. */
   readonly maxRoomsPerConnection?: number;
+  /** Event frames each room keeps for replay on rejoin. Defaults to 1,000. */
+  readonly replayBufferSize?: number;
+  /** How long an emptied room keeps its seq and replay buffer, in ms. Defaults to 30 seconds. */
+  readonly roomGraceMs?: number;
+  /**
+   * Called on every `join` that carries `sinceSeq`, after the replay or the error is sent.
+   * Use it to log rejoin gaps and size `replayBufferSize` from real numbers. It runs inside
+   * the socket's message handler, so keep it cheap and do not throw.
+   */
+  readonly onRejoin?: (report: RejoinReport) => void;
   /** Clock used for envelope timestamps. Injectable for tests. */
   readonly now?: () => number;
 }
@@ -45,17 +70,22 @@ interface Connection {
   readonly rooms: Set<string>;
 }
 
-function send(socket: WebSocket, message: RawServerMessage): void {
-  // TODO(back-pressure, week 6): check socket.bufferedAmount against a high-water mark
+function sendFrame(socket: WebSocket, frame: string): void {
+  // TODO(back-pressure, week 4): check socket.bufferedAmount against a high-water mark
   // and apply the policy from ADR 0001 (drop, coalesce or disconnect slow consumers).
-  if (socket.readyState === socket.OPEN) socket.send(encode(message));
+  if (socket.readyState === socket.OPEN) socket.send(frame);
+}
+
+function send(socket: WebSocket, message: RawServerMessage): void {
+  sendFrame(socket, encode(message));
 }
 
 /**
  * Start a live-wire server. Resolves once it is listening.
  *
- * Scope today: rooms, join and leave, validated emits, per-room sequenced fan-out.
- * Replay, back-pressure, moderation and horizontal scaling are tracked in ROADMAP.md.
+ * Scope today: rooms, join and leave, validated emits, per-room sequenced fan-out and
+ * replay on rejoin. Back-pressure, moderation and horizontal scaling are tracked in
+ * ROADMAP.md.
  */
 export async function createLiveWireServer<E extends EventMap>(
   options: LiveWireServerOptions<E>,
@@ -64,10 +94,12 @@ export async function createLiveWireServer<E extends EventMap>(
     events,
     maxPayloadBytes = 64 * 1024,
     maxRoomsPerConnection = 32,
+    replayBufferSize = 1000,
+    roomGraceMs = 30_000,
     now = Date.now,
   } = options;
 
-  const rooms = new RoomRegistry<Connection>();
+  const rooms = new RoomRegistry<Connection>({ replayBufferSize, graceMs: roomGraceMs });
 
   const wss = options.server
     ? new WebSocketServer({
@@ -95,7 +127,7 @@ export async function createLiveWireServer<E extends EventMap>(
       type,
       data,
     });
-    // TODO(replay, week 4): append `frame` to the room's bounded replay buffer here.
+    room.replay.push(seq, frame);
     for (const member of room.members) {
       if (member.socket.readyState === member.socket.OPEN) member.socket.send(frame);
     }
@@ -140,8 +172,33 @@ export async function createLiveWireServer<E extends EventMap>(
           }
           const room = rooms.join(message.roomId, connection);
           connection.rooms.add(message.roomId);
-          // TODO(replay, week 4): accept `sinceSeq` on join and replay missed events.
+          // ADR 0001: `joined` always comes first, then the replay or `replay_unavailable`.
+          // All of it is sent synchronously, so no live event can land in the middle.
           send(socket, { v: PROTOCOL_VERSION, kind: "joined", roomId: room.id, seq: room.seq });
+          if (message.sinceSeq === undefined) return;
+          const missed = room.replay.since(message.sinceSeq);
+          if (missed === undefined) {
+            send(socket, {
+              v: PROTOCOL_VERSION,
+              kind: "error",
+              code: "replay_unavailable",
+              message: `Events after seq ${message.sinceSeq} cannot be replayed; resync from a snapshot`,
+              roomId: room.id,
+            });
+          } else {
+            for (const frame of missed) sendFrame(socket, frame);
+          }
+          // TODO(load-test, week 8): also report the gap in time (now minus the ts of the
+          // last frame the client saw) once the time bound on the buffer is decided.
+          options.onRejoin?.({
+            roomId: room.id,
+            sinceSeq: message.sinceSeq,
+            roomSeq: room.seq,
+            missed: room.seq - message.sinceSeq,
+            outcome: missed === undefined ? "unavailable" : "replayed",
+            replayed: missed?.length ?? 0,
+            oldestSeq: room.replay.oldestSeq,
+          });
           return;
         }
         case "leave": {
@@ -197,6 +254,7 @@ export async function createLiveWireServer<E extends EventMap>(
     },
     close() {
       return new Promise<void>((resolve, reject) => {
+        rooms.clear();
         for (const client of wss.clients) client.terminate();
         wss.close((error) => (error ? reject(error) : resolve()));
       });
