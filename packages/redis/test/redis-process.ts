@@ -47,6 +47,10 @@ export class RedisProcess {
     return `redis://127.0.0.1:${this.#port}`;
   }
 
+  get pid(): number | undefined {
+    return this.#child?.pid;
+  }
+
   /** Start it, or start it again on the same port. It loads what `SAVE` wrote, if anything. */
   async run(): Promise<void> {
     const options = ["--port", String(this.#port), "--bind", "127.0.0.1", "--dir", this.#dir];

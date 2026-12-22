@@ -1,7 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
+import { brokerKindSchema } from "../broker.ts";
 import { Harness, sum } from "../harness.ts";
-import { amount, count, ms, percent, scenario } from "../scenario.ts";
+import { amount, count, mib, ms, percent, scenario } from "../scenario.ts";
 import { summarize } from "../stats.ts";
 
 const WARM_UP_SECONDS = 3;
@@ -15,16 +16,16 @@ export const goLive = scenario({
     bytes: count.default(200).describe("added to each event as padding"),
     seconds: amount.default(10),
     backlog: count.optional().describe("connections the kernel may queue, Node's default is 511"),
-    servers: count.default(1).describe("processes. More than one share their rooms with Redis"),
-    adapter: z.enum(["memory", "redis"]).optional().describe("to try Redis with one server"),
+    servers: count.default(1).describe("processes. More than one share their rooms"),
+    adapter: z.enum(["memory", ...brokerKindSchema.options]).optional(),
     clientProcesses: count.optional(),
   }),
   run: ({ rooms, clients, perSecond, bytes, seconds, backlog, servers, ...rest }) => {
     const { adapter, clientProcesses } = rest;
-    if (adapter === "memory" && servers > 1) throw new Error("Several servers need Redis");
+    if (adapter === "memory" && servers > 1) throw new Error("Several servers need Redis or NATS");
     const options = {
       servers,
-      redis: servers > 1 || adapter === "redis",
+      ...(adapter === undefined || adapter === "memory" ? {} : { broker: adapter }),
       ...(backlog === undefined ? {} : { backlog }),
     };
     const test = async (harness: Harness) => {
@@ -52,11 +53,11 @@ export const goLive = scenario({
       await harness.take("all");
       await harness.clientsBusy();
 
-      const redisBefore = await harness.redisCpuMs();
+      const brokerBefore = (await harness.broker?.cpuMs()) ?? 0;
       await usage();
       const broadcasts = await harness.broadcast({ ...plan, seconds });
       const used = await usage();
-      const redisCpuMs = (await harness.redisCpuMs()) - redisBefore;
+      const brokerCpuMs = ((await harness.broker?.cpuMs()) ?? 0) - brokerBefore;
       const clientsBusy = await harness.clientsBusy();
       await sleep(1000); // for what is still on its way
       const { latencies, drops } = await harness.take("all");
@@ -89,10 +90,11 @@ export const goLive = scenario({
         "busiest server": busiest(used),
         "server CPU per delivery, us": (cpuUs(used) / latency.count).toFixed(1),
         "busiest client process": percent(clientsBusy),
-        ...(harness.redis
+        ...(harness.broker
           ? {
-              "Redis, of one core": percent(redisCpuMs / tookMs),
-              "Redis CPU per event, us": ((redisCpuMs * 1000) / sent).toFixed(1),
+              "broker, of one core": percent(brokerCpuMs / tookMs),
+              "broker CPU per event, us": ((brokerCpuMs * 1000) / sent).toFixed(1),
+              "broker memory, MiB": mib(await harness.broker.rssBytes()),
             }
           : {}),
       };

@@ -1,12 +1,13 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
+import { cluster } from "../../server/test/cluster.ts";
+import { redisAdapter } from "../src/index.ts";
 import { RedisProcess, skipRedis } from "./redis-process.ts";
-import { cluster } from "./servers.ts";
 
 // In a file of its own, because it has to wait and files run side by side.
 describe.skipIf(skipRedis)("a quiet server", () => {
   let redis: RedisProcess;
-  const { start, stop, errors } = cluster(() => redis.url);
+  const { start, stop, errors } = cluster(() => redisAdapter({ url: redis.url }));
 
   afterEach(async () => {
     await stop();
