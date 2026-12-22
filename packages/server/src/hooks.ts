@@ -26,15 +26,45 @@ export type EmitAttempt<E extends EventMap> = {
 /** `true` lets the attempt through. Anything else refuses it. */
 export type HookVerdict = boolean | Promise<boolean>;
 
-/** Ask a hook, and refuse if it fails: a broken check must not let anyone in. */
-export async function isAllowed<A>(
-  hook: (attempt: A) => HookVerdict,
+export type ModerationStep =
+  | { readonly action: "submitted" }
+  /** `seq` is the place in the room that the event got. */
+  | { readonly action: "approved"; readonly decidedBy: IncomingMessage; readonly seq: number }
+  | { readonly action: "rejected"; readonly decidedBy: IncomingMessage };
+
+/** One step in the life of a moderated event, for an audit log. */
+export type ModerationRecord<E extends EventMap> = ModerationStep &
+  {
+    [K in EventName<E>]: {
+      readonly roomId: string;
+      /** The same for every record about one event. Random, so unique across restarts. */
+      readonly id: string;
+      readonly type: K;
+      readonly data: EventData<E, K>;
+      /** Server time of this step, in epoch milliseconds. */
+      readonly at: number;
+      /** The request that opened the sender's connection. See `JoinAttempt.request`. */
+      readonly submittedBy: IncomingMessage;
+    };
+  }[EventName<E>];
+
+/**
+ * `true` lets the client in as an ordinary member, and `"moderator"` as one who also sees and
+ * decides the room's moderation queue. Anything else refuses it.
+ */
+export type JoinVerdict = boolean | "moderator" | Promise<boolean | "moderator">;
+
+/**
+ * Ask a hook, and refuse if it fails: a broken check must not let anyone in. Compare the
+ * answer to the exact values that allow, because a JavaScript caller can return anything.
+ */
+export async function ask<A, V>(
+  hook: (attempt: A) => V | Promise<V>,
   attempt: A,
   onHookError: (error: unknown) => void,
-): Promise<boolean> {
+): Promise<V | false> {
   try {
-    // Compared to `true` because a JavaScript caller can return anything.
-    return (await hook(attempt)) === true;
+    return await hook(attempt);
   } catch (error) {
     onHookError(error);
     return false;

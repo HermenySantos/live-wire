@@ -83,7 +83,7 @@ function decodeWith<S extends z.ZodType, E extends EventMap, T>(
     roomId?: string;
     seq?: number;
   };
-  if (message.kind === "emit" || message.kind === "event") {
+  if (message.kind === "emit" || message.kind === "event" || message.kind === "pending") {
     const { type = "", roomId, seq } = message;
     const refuse = (code: DecodeError["code"], reason: string): DecodeResult<T> => ({
       ok: false,

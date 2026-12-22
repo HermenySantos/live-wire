@@ -1,7 +1,7 @@
 # @live-wire/server
 
 Minimal typed WebSocket server on `ws`: rooms, join and leave, per-room sequenced fan-out,
-replay on rejoin, back-pressure and authorization hooks.
+replay on rejoin, back-pressure, authorization hooks and a moderation queue.
 See the [root README](../../README.md).
 
 ## Limits
@@ -11,6 +11,7 @@ See the [root README](../../README.md).
 | incoming frame       | 64 KiB  | `maxPayloadBytes`       | connection closed with code 1009 |
 | rooms per connection | 32      | `maxRoomsPerConnection` | `too_many_rooms` error           |
 | waiting to be sent   | 1 MiB   | `highWaterMarkBytes`    | the event's `delivery` policy    |
+| waiting for approval | 1,000   | `maxPendingPerRoom`     | `queue_full` error               |
 
 Fixed by the protocol: a room id is 1 to 128 characters from `A-Z a-z 0-9 _ . : -`, an event
 name is 1 to 64 characters, and a payload nests at most 64 arrays and objects.
@@ -37,6 +38,17 @@ name is 1 to 64 characters, and a payload nests at most 64 arrays and objects.
 - A hook that throws refuses, and the error goes to `onHookError` (`console.error` by default).
 - A connection's later frames wait for a pending hook. Give slow lookups a timeout.
 - `server.broadcast` does not ask `onEmit`.
+
+## Moderation
+
+- Emits of an event marked `moderated` wait in the room's queue. `onJoin` answers `"moderator"`
+  to let a client see and decide it. Without `onJoin`, a server with moderated events throws at
+  startup.
+- `onEmit` runs first, so moderators only see what it allows. `server.broadcast` skips the queue.
+- `onModeration(record)` is called with `action` `"submitted"`, `"approved"` or `"rejected"`,
+  the event, `submittedBy` and `decidedBy` (requests, as in `userOf` above). Store it yourself.
+- The queue is in memory. It is lost on a restart, and when a room stays empty past
+  `roomGraceMs`. Keep a moderator or a screen in the room.
 
 ## Slow connections
 

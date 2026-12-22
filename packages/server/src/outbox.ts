@@ -5,6 +5,7 @@ import {
   PROTOCOL_VERSION,
   type RawServerMessage,
 } from "@live-wire/core";
+import type { ModerationQueue, PendingItem } from "./moderation-queue.ts";
 import type { ReplayBuffer } from "./replay-buffer.ts";
 
 /** The part of a `ws` socket the outbox uses. */
@@ -39,6 +40,12 @@ interface CatchUp {
   sentSeq: number;
 }
 
+/** How far a moderator has got in a room's queue. */
+interface Feed {
+  readonly queue: ModerationQueue;
+  sentPosition: number;
+}
+
 /** One room's events that were not sent because the connection is slow. */
 interface Held {
   readonly fromSeq: number;
@@ -58,6 +65,9 @@ export class Outbox {
   readonly #counters: DeliveryCounters;
   readonly #catchUps = new Map<string, CatchUp>();
   readonly #held = new Map<string, Held>();
+  readonly #feeds = new Map<string, Feed>();
+  /** A feed stopped because the socket was filling up. */
+  #feedsWaiting = false;
   /** Set at the high-water mark, cleared at the low one, so a connection does not flap. */
   #slow = false;
 
@@ -118,10 +128,43 @@ export class Outbox {
     this.#continueReplays();
   }
 
+  /**
+   * Send a moderator everything in the room's queue. Like a replay it only fills the socket
+   * to the low-water mark, so a long queue cannot disconnect the moderator who has to clear it.
+   */
+  followQueue(roomId: string, queue: ModerationQueue): void {
+    this.#feeds.set(roomId, { queue, sentPosition: 0 });
+    this.continueFeeds();
+  }
+
+  /** Send what is new in the queues this connection follows, as far as the socket has room. */
+  continueFeeds(): void {
+    this.#feedsWaiting = false;
+    for (const feed of this.#feeds.values()) {
+      for (const { frame, position } of feed.queue.after(feed.sentPosition)) {
+        if (!this.#isOpen()) return;
+        if (this.#socket.bufferedAmount > this.#lowWaterMark) {
+          this.#feedsWaiting = true;
+          return;
+        }
+        this.#write(frame);
+        feed.sentPosition = position;
+      }
+    }
+  }
+
+  /** Tell a moderator that an event left the queue, unless it was never sent to them. */
+  resolve(roomId: string, item: PendingItem): void {
+    const feed = this.#feeds.get(roomId);
+    if (!feed || item.position > feed.sentPosition) return;
+    this.send({ v: PROTOCOL_VERSION, kind: "resolved", roomId, id: item.id });
+  }
+
   /** Forget a room's unsent events. Call when the connection joins or leaves the room. */
   reset(roomId: string): void {
     this.#catchUps.delete(roomId);
     this.#held.delete(roomId);
+    this.#feeds.delete(roomId);
   }
 
   #isOpen(): boolean {
@@ -137,11 +180,12 @@ export class Outbox {
   }
 
   readonly #onWritten = (): void => {
-    if (!this.#slow && this.#catchUps.size === 0) return;
+    if (!this.#slow && this.#catchUps.size === 0 && !this.#feedsWaiting) return;
     if (!this.#isOpen() || this.#socket.bufferedAmount > this.#lowWaterMark) return;
     this.#slow = false;
     for (const roomId of this.#held.keys()) this.#release(roomId);
     this.#continueReplays();
+    this.continueFeeds();
   };
 
   #hold(event: OutboxEvent): void {
@@ -202,6 +246,7 @@ export class Outbox {
     this.#slow = true;
     this.#catchUps.clear();
     this.#held.clear();
+    this.#feeds.clear();
     // A graceful close: the client still gets what is buffered, so each reconnect makes
     // progress. `ws` destroys the socket if that takes longer than 30 seconds.
     this.#socket.close(CLOSE_SLOW_CONSUMER, "slow consumer");

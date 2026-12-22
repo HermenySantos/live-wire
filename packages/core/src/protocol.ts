@@ -36,6 +36,11 @@ const seq = z.number().int().nonnegative();
  * restart or its grace period, counts from 1 under a new epoch. Opaque: only compare it.
  */
 const epoch = z.string().min(1).max(64);
+/**
+ * Names one event in a room's moderation queue. Random, so an answer meant for an event from
+ * before a server restart can never reach another one. Opaque: only send it back.
+ */
+const pendingId = z.string().min(1).max(64);
 
 /** Messages a client sends to the server. */
 export const clientMessageSchema = z.discriminatedUnion("kind", [
@@ -55,6 +60,14 @@ export const clientMessageSchema = z.discriminatedUnion("kind", [
     type: eventTypeSchema,
     data: z.unknown(),
   }),
+  /** A moderator's answer to one `pending` event. */
+  z.object({
+    v: version,
+    kind: z.literal("moderate"),
+    roomId: roomIdSchema,
+    id: pendingId,
+    decision: z.enum(["approve", "reject"]),
+  }),
 ]);
 
 export const errorCodeSchema = z.enum([
@@ -66,6 +79,9 @@ export const errorCodeSchema = z.enum([
   "too_many_rooms",
   "join_forbidden",
   "emit_forbidden",
+  "queue_full",
+  "moderate_forbidden",
+  "not_pending",
   "replay_unavailable",
   "unsupported_version",
 ]);
@@ -84,6 +100,8 @@ export const serverMessageSchema = z.discriminatedUnion("kind", [
   /**
    * Sent after a join. `seq` is the last sequence number issued in the room. The server
    * always sends `epoch`; it is optional so that adding it did not break protocol version 1.
+   * `moderator` is only there, and true, when the server made this client a moderator. The
+   * room's whole queue then follows as `pending` frames.
    */
   z.object({
     v: version,
@@ -91,6 +109,7 @@ export const serverMessageSchema = z.discriminatedUnion("kind", [
     roomId: roomIdSchema,
     seq,
     epoch: epoch.optional(),
+    moderator: z.boolean().optional(),
   }),
   z.object({ v: version, kind: z.literal("left"), roomId: roomIdSchema }),
   /**
@@ -104,6 +123,18 @@ export const serverMessageSchema = z.discriminatedUnion("kind", [
     fromSeq: seq,
     toSeq: seq,
   }),
+  /** To moderators only: an event that waits for approval. `ts` is when it was submitted. */
+  z.object({
+    v: version,
+    kind: z.literal("pending"),
+    roomId: roomIdSchema,
+    id: pendingId,
+    ts: z.number().int().nonnegative(),
+    type: eventTypeSchema,
+    data: z.unknown(),
+  }),
+  /** To moderators only: a `pending` event was approved or rejected, by any of them. */
+  z.object({ v: version, kind: z.literal("resolved"), roomId: roomIdSchema, id: pendingId }),
   z.object({
     v: version,
     kind: z.literal("error"),
@@ -142,10 +173,25 @@ export type EmitMessage<E extends EventMap, K extends EventName<E> = EventName<E
   };
 }[K];
 
+/** An event in the moderation queue, as moderators see it: the payload is narrowed by `type`. */
+export type PendingEnvelope<E extends EventMap, K extends EventName<E> = EventName<E>> = {
+  [P in K]: {
+    readonly v: typeof PROTOCOL_VERSION;
+    readonly kind: "pending";
+    readonly roomId: string;
+    readonly id: string;
+    /** Server time in epoch milliseconds when the event entered the queue. */
+    readonly ts: number;
+    readonly type: P;
+    readonly data: EventData<E, P>;
+  };
+}[K];
+
 export type ClientMessage<E extends EventMap> =
-  | Extract<RawClientMessage, { kind: "join" | "leave" }>
+  | Extract<RawClientMessage, { kind: "join" | "leave" | "moderate" }>
   | EmitMessage<E>;
 
 export type ServerMessage<E extends EventMap> =
-  | Extract<RawServerMessage, { kind: "joined" | "left" | "skipped" | "error" }>
-  | EventEnvelope<E>;
+  | Extract<RawServerMessage, { kind: "joined" | "left" | "skipped" | "resolved" | "error" }>
+  | EventEnvelope<E>
+  | PendingEnvelope<E>;

@@ -39,21 +39,24 @@ Every frame is a versioned JSON object, validated with Zod on receipt.
 
 Client to server:
 
-| kind    | fields                               |
-| ------- | ------------------------------------ |
-| `join`  | `v`, `roomId`, `sinceSeq?`, `epoch?` |
-| `leave` | `v`, `roomId`                        |
-| `emit`  | `v`, `roomId`, `type`, `data`        |
+| kind       | fields                                                  |
+| ---------- | ------------------------------------------------------- |
+| `join`     | `v`, `roomId`, `sinceSeq?`, `epoch?`                    |
+| `leave`    | `v`, `roomId`                                           |
+| `emit`     | `v`, `roomId`, `type`, `data`                           |
+| `moderate` | `v`, `roomId`, `id`, `decision` (`approve` or `reject`) |
 
 Server to client:
 
-| kind      | fields                                                       |
-| --------- | ------------------------------------------------------------ |
-| `event`   | `v`, `roomId`, `seq`, `ts`, `type`, `data`                   |
-| `joined`  | `v`, `roomId`, `seq` (last seq issued in the room), `epoch?` |
-| `left`    | `v`, `roomId`                                                |
-| `skipped` | `v`, `roomId`, `fromSeq`, `toSeq` (both included)            |
-| `error`   | `v`, `code`, `message`, `roomId?`                            |
+| kind       | fields                                                                     |
+| ---------- | -------------------------------------------------------------------------- |
+| `event`    | `v`, `roomId`, `seq`, `ts`, `type`, `data`                                 |
+| `joined`   | `v`, `roomId`, `seq` (last seq issued in the room), `epoch?`, `moderator?` |
+| `left`     | `v`, `roomId`                                                              |
+| `skipped`  | `v`, `roomId`, `fromSeq`, `toSeq` (both included)                          |
+| `pending`  | `v`, `roomId`, `id`, `ts`, `type`, `data`, to moderators only              |
+| `resolved` | `v`, `roomId`, `id`, to moderators only                                    |
+| `error`    | `v`, `code`, `message`, `roomId?`                                          |
 
 - `v` is the protocol version. A breaking change bumps it. See "Version negotiation".
 - `roomId` is 1 to 128 characters from `[A-Za-z0-9_.:-]`. See "Limits".
@@ -86,6 +89,9 @@ is for logs, and is kept short however bad the input was.
 | `too_many_rooms`      | a join over the limit per connection         | stays open |
 | `join_forbidden`      | `onJoin` refused, see Authorization          | stays open |
 | `emit_forbidden`      | `onEmit` refused, see Authorization          | stays open |
+| `queue_full`          | a moderated emit, and the queue is full      | stays open |
+| `moderate_forbidden`  | a decision from someone who is no moderator  | stays open |
+| `not_pending`         | a decision on an event not in the queue      | stays open |
 | `replay_unavailable`  | see Ordering and replay                      | stays open |
 
 - `roomId` is set when the envelope was valid, so an application can tell which room an error
@@ -108,7 +114,8 @@ is for logs, and is kept short however bad the input was.
   goes live, where a token needs only a signature check. The application can cache per
   connection, because the request object stays the same. To revisit if the week 8 load test
   shows that joins are the bottleneck.
-- Only the answer `true` allows. A hook that throws, rejects or answers anything else refuses,
+- `onJoin` also names the moderators, see Moderation.
+- Only the answer `true` allows, or `"moderator"` from `onJoin`. A hook that throws, rejects or answers anything else refuses,
   so a broken check lets nobody in. The error goes to `onHookError` on the server, and the
   client is not told about it.
 - A temporary failure in a hook is therefore a refusal too, and the client does not retry it.
@@ -129,11 +136,12 @@ is for logs, and is kept short however bad the input was.
 | incoming frame             | 64 KiB (`maxPayloadBytes`)    | connection closed with 1009 |
 | rooms per connection       | 32 (`maxRoomsPerConnection`)  | `too_many_rooms`            |
 | bytes waiting for a client | 1 MiB (`highWaterMarkBytes`)  | see Back-pressure           |
+| events waiting per room    | 1,000 (`maxPendingPerRoom`)   | `queue_full`                |
 | room id                    | 1 to 128 of `[A-Za-z0-9_.:-]` | `invalid_envelope`          |
 | event name                 | 1 to 64 characters            | `defineEvents` throws       |
 | payload nesting            | 64 arrays and objects         | `invalid_payload`           |
 
-- The first three are server options. The rest are part of the protocol, because both ends
+- The first four are server options. The rest are part of the protocol, because both ends
   check them and must agree.
 - The frame limit counts UTF-8 bytes of the whole frame, envelope included. It is enforced by
   `ws` before the frame is held in memory. 64 KiB is far above a chat message or a vote, and
@@ -294,8 +302,44 @@ replaces it, or that `ts` never goes backwards (it follows the server's clock).
 ### Moderation
 
 Events whose type is marked `moderated` are not sequenced on emit. They enter a per-room queue
-visible to moderator connections. Approval sequences and fans them out like any other event,
+visible to moderator connections only. Approval sequences and fans them out like any other event,
 so ordering reflects the approval order, which is what audiences actually see.
+
+- A moderator gets the queue as `pending` frames: all of it right after `joined`, then each new
+  event as it comes in. `pending` has no `seq`, because the event has no place in the room yet.
+- A moderator answers with `moderate`. Once an event is approved or rejected, every moderator
+  gets `resolved` for it, so all of them see the same queue.
+- `id` is random and not a counter. A counter starts again when the server restarts, and a
+  click meant for the old event 5 could then approve a new event 5 that nobody has read.
+- `onJoin` names the moderators by answering `"moderator"` instead of `true`. The role is per
+  room and is decided again on every join. The client does not ask for the role. If it did, an
+  application whose `onJoin` overlooked that field would make anyone a moderator. The cost is
+  that a moderator cannot join as an ordinary member, unless the application tells the two
+  apart itself, for example by the URL.
+- A server with a `moderated` event and no `onJoin` does not start, because nobody could ever
+  approve anything.
+- `onEmit` runs before the queue, so moderators only see events that are allowed. Everyone's
+  emits wait, a moderator's too. `server.broadcast` is trusted and skips the queue.
+- The first decision wins. The event leaves the queue as it is decided, so a second moderator
+  gets `not_pending`, and an event cannot be approved twice.
+- The sender hears nothing about the queue or a rejection. An application knows from
+  `events.moderated(type)` that an event will wait, and can say so. Telling the sender which
+  event was rejected needs an id on emits, which do not have one.
+- The queue holds at most 1,000 events per room. When it is full, new events are refused with
+  `queue_full` and nothing older is thrown away: the sender can be told, and a moderator never
+  loses an event while reading it. The cost is that a flood can fill the queue and lock others
+  out until emits are rate limited.
+- All moderators share one queue on the server, and each connection keeps only its position in
+  it. `pending` frames are sent as the socket drains, up to half the high-water mark, as in a
+  replay. Otherwise a long queue would disconnect exactly the person who has to shorten it.
+- The audit log is a callback. `onModeration` gets every submission, approval and rejection,
+  with the requests of the sender and the moderator, and the application writes it where it
+  wants. Keeping a log in live-wire would make it a database, which is a non-goal. Nothing
+  waits for the callback, so a slow or failing log cannot hold up a live event. The cost is
+  that a decision can take effect without its record; the failure goes to `onHookError`.
+- The queue lives in memory with its room. It survives the sender leaving, but not a server
+  restart, nor the end of the grace period of a room that everyone has left. In the audit log
+  that is a submission without a decision.
 
 ### Scaling path
 
