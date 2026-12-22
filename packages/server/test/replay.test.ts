@@ -22,6 +22,7 @@ describe("replay on rejoin", () => {
       replayBufferSize?: number;
       roomGraceMs?: number;
       onRejoin?: (report: RejoinReport) => void;
+      now?: () => number;
     } = {},
   ) {
     server = await createLiveWireServer({ events, port: 0, host: "127.0.0.1", ...options });
@@ -181,9 +182,12 @@ describe("replay on rejoin", () => {
 
   it("reports every rejoin gap through onRejoin", async () => {
     const reports: RejoinReport[] = [];
-    await start({ replayBufferSize: 3, onRejoin: (report) => reports.push(report) });
+    let time = 0;
+    const onRejoin = (report: RejoinReport) => reports.push(report);
+    await start({ replayBufferSize: 3, onRejoin, now: () => time });
     await join("stage"); // a plain join is not a rejoin and is not reported
-    tick(5);
+    for (time = 1000; time <= 5000; time += 1000) tick(1); // seq 5 is issued at 5000
+    time = 9000;
 
     await join("stage", 3);
     await join("stage", 1);
@@ -192,9 +196,23 @@ describe("replay on rejoin", () => {
     await expect.poll(() => reports.length).toBe(3);
     const common = { roomId: "stage", roomSeq: 5, epochChanged: false, oldestSeq: 3 };
     expect(reports).toEqual([
-      { ...common, sinceSeq: 3, missed: 2, outcome: "replayed", replayed: 2 },
-      { ...common, sinceSeq: 1, missed: 4, outcome: "unavailable", replayed: 0 },
-      { ...common, sinceSeq: 5, missed: 0, outcome: "replayed", replayed: 0 },
+      { ...common, sinceSeq: 3, missed: 2, missedForMs: 5000, outcome: "replayed", replayed: 2 },
+      {
+        ...common,
+        sinceSeq: 1,
+        missed: 4,
+        missedForMs: undefined,
+        outcome: "unavailable",
+        replayed: 0,
+      },
+      {
+        ...common,
+        sinceSeq: 5,
+        missed: 0,
+        missedForMs: undefined,
+        outcome: "replayed",
+        replayed: 0,
+      },
     ]);
   });
 });
