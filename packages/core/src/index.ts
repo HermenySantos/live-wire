@@ -17,7 +17,9 @@ export {
   MAX_PAYLOAD_DEPTH,
   type PayloadResult,
 } from "./events.ts";
+export { describeIssues } from "./issues.ts";
 export {
+  CLOSE_FRAME_TOO_LARGE,
   CLOSE_SLOW_CONSUMER,
   CLOSE_UNSUPPORTED_VERSION,
   type ClientMessage,
@@ -26,6 +28,7 @@ export {
   type ErrorCode,
   type EventEnvelope,
   errorCodeSchema,
+  eventTypeSchema,
   PROTOCOL_VERSION,
   type RawClientMessage,
   type RawServerMessage,

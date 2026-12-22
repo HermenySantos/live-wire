@@ -1,4 +1,4 @@
-import { NO_COMMON_VERSION, offeredSubprotocols } from "@live-wire/core";
+import { CLOSE_FRAME_TOO_LARGE, NO_COMMON_VERSION, offeredSubprotocols } from "@live-wire/core";
 import { type BackoffOptions, backoffDelay } from "./backoff.ts";
 
 /** The subset of the WHATWG WebSocket API the client relies on. */
@@ -8,7 +8,8 @@ export interface WebSocketLike {
   readonly protocol: string;
   send(data: string): void;
   close(code?: number, reason?: string): void;
-  addEventListener(type: "open" | "close" | "error", listener: () => void): void;
+  addEventListener(type: "open" | "error", listener: () => void): void;
+  addEventListener(type: "close", listener: (event: { code: number }) => void): void;
   addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
 }
 
@@ -35,6 +36,8 @@ export interface ConnectionOptions {
   readonly backoff: BackoffOptions | false;
   readonly onMessage: (data: unknown) => void;
   readonly onStatus: (status: ConnectionStatus) => void;
+  /** The server closed the socket because of a frame over its size limit. */
+  readonly onFrameTooLarge: () => void;
   /** The server shares no protocol version with this client. `closed` follows. */
   readonly onUnsupportedVersion: () => void;
 }
@@ -52,7 +55,7 @@ export interface Connection {
  * jittered backoff and knows nothing about rooms: the client rejoins them on `open`.
  */
 export function openConnection(options: ConnectionOptions): Connection {
-  const { url, WebSocket: Ctor, backoff, onMessage, onStatus, onUnsupportedVersion } = options;
+  const { url, WebSocket: Ctor, backoff, onMessage, onStatus } = options;
   let status: ConnectionStatus = { state: "connecting" };
   let attempt = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -70,7 +73,7 @@ export function openConnection(options: ConnectionOptions): Connection {
       if (status.state === "closed") return;
       if (opened.protocol === NO_COMMON_VERSION) {
         // Trying again would get the same answer, from every client in the audience.
-        onUnsupportedVersion();
+        options.onUnsupportedVersion();
         close();
         return;
       }
@@ -93,8 +96,11 @@ export function openConnection(options: ConnectionOptions): Connection {
     return opened;
   }
 
-  function handleDrop(): void {
+  function handleDrop({ code }: { code: number }): void {
     if (status.state === "closed") return;
+    if (code === CLOSE_FRAME_TOO_LARGE) options.onFrameTooLarge();
+    // The app may have called close() while handling that.
+    if (isClosed()) return;
     clearTimeout(stableTimer);
     if (!backoff) {
       setStatus({ state: "closed" });
@@ -117,6 +123,7 @@ export function openConnection(options: ConnectionOptions): Connection {
     setStatus({ state: "closed" });
   }
 
+  const isClosed = () => status.state === "closed";
   // `status` can lag the socket: it stays "open" while the socket is closing.
   const isOpen = () => status.state === "open" && socket.readyState === OPEN;
 
