@@ -128,5 +128,8 @@ describe.skipIf(skipNats)("rooms on several servers", () => {
     expect(() => adapter({ renewEveryMs: 0 })).toThrow("renewEveryMs");
     // A single NATS server cannot keep three copies.
     await expect(start({ adapter: adapter({ replicas: 3 }) })).rejects.toThrow("replicas");
+    await start();
+    const other = start({ adapter: adapter({ storage: "memory" }) });
+    await expect(other).rejects.toThrow("stream name already in use");
   });
 });

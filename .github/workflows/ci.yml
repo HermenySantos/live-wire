@@ -22,8 +22,18 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: pnpm
-      # The Redis tests start and crash their own server, so a service container would not do.
+      # The Redis and NATS tests start and crash their own servers, so a service container would not do.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends redis-server
+      - name: Install nats-server
+        env:
+          VERSION: v2.15.4
+          SHA256: f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85
+        run: |
+          name="nats-server-$VERSION-linux-amd64"
+          curl -fsSL -o nats.tar.gz "https://github.com/nats-io/nats-server/releases/download/$VERSION/$name.tar.gz"
+          echo "$SHA256  nats.tar.gz" | sha256sum --check
+          sudo tar -xzf nats.tar.gz -C /usr/local/bin --strip-components=1 "$name/nats-server"
+          rm nats.tar.gz
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
