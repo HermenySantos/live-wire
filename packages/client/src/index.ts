@@ -6,6 +6,8 @@ export {
   type LiveWireClient,
   type LiveWireClientOptions,
   type LiveWireError,
+  type PendingEvent,
+  type PendingQueue,
   type ReconnectOptions,
   type ResyncNeeded,
 } from "./client.ts";
