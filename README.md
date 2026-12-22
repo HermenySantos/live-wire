@@ -7,10 +7,9 @@
 Zod. The server and the browser both get full type safety and runtime validation, with no
 hand-written message types and no drift between the two ends of the wire.
 
-> **Status: early.** Roadmap started 14 December 2026. The core, a minimal server and a typed
-> client work today, with reconnect, replay, back-pressure, authorization hooks and moderation, on
-> one server or on several with Redis or NATS. The packages are not on npm yet, and APIs will change
-> before 0.1.
+> **Status: early.** Version 0.1.0 is ready and not on npm yet. It has replay, reconnect,
+> back-pressure, authorization hooks and moderation, on one server or on several with Redis or NATS.
+> No real event has run on it so far, and APIs may change between 0.x versions. What is in 0.1.0, and what is missing, is in the [changelog](./CHANGELOG.md).
 
 ## Why
 
@@ -262,8 +261,9 @@ limits on frame size, rooms per connection and room ids are listed in the
 On a 4-core cloud VM, one Node process let in about 4,000 clients per second, held 10,000
 connections at 12 KiB each and delivered 25,000 events per second to clients with a p50 of about
 1 ms, over loopback. The ceiling was 32,000 to 40,000. See [the load test](./docs/load-test.md) for
-what these numbers cover and what they do not. Three processes sharing their rooms through Redis
-delivered 90,000 per second, on a machine where one stopped at 50,000. Run your own with `pnpm loadtest go-live`.
+what these numbers cover and what they do not. Two processes sharing their rooms through Redis
+delivered 70,000 per second. [Scaling live-wire](./docs/scaling.md) says how many servers an event needs,
+and when to add Redis or NATS. Run your own numbers with `pnpm loadtest go-live`.
 
 ## Wire protocol
 
@@ -300,7 +300,7 @@ room expires. The full design, including ordering, replay, back-pressure and mod
 - [x] Load-test harness and [baseline numbers](./docs/load-test.md) for one Node process
 - [x] Redis pub/sub adapter for multiple Node processes
 - [x] NATS JetStream adapter, and [a comparison](./docs/choosing-an-adapter.md) of memory, Redis and NATS
-- [ ] Scaling write-up
+- [x] [Scaling write-up](./docs/scaling.md): one server, then Redis, then a broker
 - [x] ESM builds of every package, tested as an outside project installs them
 - [x] React hooks and a [live Q&A example](./examples/live-qa) with moderation
 - [ ] First [release](./docs/releasing.md) on npm
