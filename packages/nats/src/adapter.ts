@@ -156,6 +156,7 @@ class NatsAdapter implements Adapter {
   /** The rooms that are open on this server. */
   readonly #rooms = new Map<string, { mirror: RoomMirror; subscription: Subscription }>();
   #connected = true;
+  #closing = false;
   /** Requests without an answer yet. NATS will not answer them on another connection. */
   readonly #abandon = new Set<(error: Error) => void>();
   #renewal: ReturnType<typeof setInterval> | undefined;
@@ -191,18 +192,18 @@ class NatsAdapter implements Adapter {
   }
 
   async open(roomId: string, listener: RoomListener): Promise<RoomView> {
-    const { replayBufferSize, onError } = this.#context;
+    const { replayBufferSize } = this.#context;
     const mirror: RoomMirror = new RoomMirror(
       roomId,
       replayBufferSize,
       listener,
       (have) => this.#read(roomId, have),
-      onError,
+      this.#report,
     );
     // Subscribing first leaves no moment in which a change is in neither.
     const subscription = this.#connection.subscribe(this.#names.allChanges(roomId), {
       callback: (error, message) => {
-        if (error) onError(error);
+        if (error) this.#report(error);
         else this.#onChange(mirror, message);
       },
     });
@@ -283,6 +284,7 @@ class NatsAdapter implements Adapter {
   }
 
   async close(): Promise<void> {
+    this.#closing = true;
     clearInterval(this.#renewal);
     this.#rooms.clear();
     // `drain` waits for what was sent, which a lost connection would never answer.
@@ -332,7 +334,7 @@ class NatsAdapter implements Adapter {
     const seq = await this.#publish(subject, encodeEvent(event), { msgID: id });
     const closed = { headers: withStatus("closed"), ttl: CLOSED_TTL };
     // The event is out, so the approval worked whatever happens to this.
-    this.#publish(this.#names.queued(roomId, epoch, id), "", closed).catch(this.#context.onError);
+    this.#publish(this.#names.queued(roomId, epoch, id), "", closed).catch(this.#report);
     return seq;
   }
 
@@ -349,6 +351,11 @@ class NatsAdapter implements Adapter {
     }
   }
 
+  /** What was still running when the adapter was closed fails, and nobody needs to know. */
+  readonly #report = (error: unknown): void => {
+    if (!this.#closing) this.#context.onError(error);
+  };
+
   #open(roomId: string): RoomMirror {
     const room = this.#rooms.get(roomId);
     if (!room) throw new Error(`Room "${roomId}" is not open`);
@@ -363,7 +370,7 @@ class NatsAdapter implements Adapter {
       const received: Received = { subject, headers, rev, json: () => message.json() };
       mirror.receive(epoch, log === "events" ? parseEvent(received) : parseQueued(received));
     } catch (error) {
-      this.#context.onError(error);
+      this.#report(error);
     }
   }
 
@@ -585,13 +592,13 @@ class NatsAdapter implements Adapter {
         this.#connected = false;
         const error = new Error("Lost the connection to NATS");
         for (const abandon of this.#abandon) abandon(error);
-        this.#context.onError(error);
+        this.#report(error);
       } else if (status.type === "reconnect") {
         this.#connected = true;
         // Changes were missed while the connection was down, and NATS may have lost data.
         this.#renewAgain = this.#renewing;
         void this.#renewAll();
-      } else if (status.type === "error") this.#context.onError(status.error);
+      } else if (status.type === "error") this.#report(status.error);
     }
   }
 
@@ -607,11 +614,11 @@ class NatsAdapter implements Adapter {
         }
       });
       // One is enough: they mostly fail for the same reason, and there may be thousands.
-      if (failures.length > 0) this.#context.onError(failures[0]);
+      if (failures.length > 0) this.#report(failures[0]);
       this.#renewals += 1;
       if (this.#renewals % RENEWALS_PER_SWEEP === 0) await this.#sweep();
     } catch (error) {
-      this.#context.onError(error);
+      this.#report(error);
     } finally {
       this.#renewing = false;
     }
@@ -640,7 +647,7 @@ class NatsAdapter implements Adapter {
       else suspects.add(name);
     });
     this.#suspects = suspects;
-    if (failures.length > 0) this.#context.onError(failures[0]);
+    if (failures.length > 0) this.#report(failures[0]);
   }
 }
 
