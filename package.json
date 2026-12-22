@@ -17,7 +17,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
-    "example:poll": "pnpm --filter @live-wire/example-live-poll start"
+    "example:poll": "pnpm --filter @live-wire/example-live-poll start",
+    "example:replay": "pnpm --filter @live-wire/example-replay start"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.4",

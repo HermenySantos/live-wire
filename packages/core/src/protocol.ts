@@ -16,7 +16,7 @@ const seq = z.number().int().nonnegative();
 
 /** Messages a client sends to the server. */
 export const clientMessageSchema = z.discriminatedUnion("kind", [
-  z.object({ v: version, kind: z.literal("join"), roomId: roomIdSchema }),
+  z.object({ v: version, kind: z.literal("join"), roomId: roomIdSchema, sinceSeq: seq.optional() }),
   z.object({ v: version, kind: z.literal("leave"), roomId: roomIdSchema }),
   z.object({
     v: version,
@@ -34,6 +34,7 @@ export const errorCodeSchema = z.enum([
   "invalid_payload",
   "not_in_room",
   "too_many_rooms",
+  "replay_unavailable",
 ]);
 
 /** Messages the server sends to a client. */
