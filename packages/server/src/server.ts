@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import {
   CLOSE_UNSUPPORTED_VERSION,
   decodeClientMessage,
+  type EmitMessage,
   type EventData,
   type EventMap,
   type EventName,
@@ -10,11 +11,14 @@ import {
   encode,
   NO_COMMON_VERSION,
   PROTOCOL_VERSION,
+  type RawClientMessage,
   type RawServerMessage,
   SUPPORTED_VERSIONS,
   selectSubprotocol,
 } from "@live-wire/core";
-import { WebSocketServer } from "ws";
+import { type RawData, WebSocketServer } from "ws";
+import { type EmitAttempt, type HookVerdict, isAllowed, type JoinAttempt } from "./hooks.ts";
+import { Inbox } from "./inbox.ts";
 import { type DeliveryCounters, Outbox } from "./outbox.ts";
 import { RoomRegistry } from "./rooms.ts";
 
@@ -77,6 +81,27 @@ export interface LiveWireServerOptions<E extends EventMap> {
    * inside the socket's message handler, so keep it cheap and do not throw.
    */
   readonly onRejoin?: (report: RejoinReport) => void;
+  /**
+   * Decides whether a client may join a room. Without it, anyone may. A refusal answers
+   * `join_forbidden`. It runs on every join, including the rejoins the client sends after a
+   * drop or a gap, and refusing a member removes it from the room.
+   *
+   * May be async. The connection's later frames wait for the answer, so give slow lookups a
+   * timeout: a hook that never settles blocks its connection.
+   */
+  readonly onJoin?: (attempt: JoinAttempt) => HookVerdict;
+  /**
+   * Decides whether a member may send an event. Without it, any member may send any event
+   * type, including ones meant for the server only. A refusal answers `emit_forbidden` and
+   * uses no seq. It runs after validation and before the event has a seq, and not for
+   * `broadcast`. May be async, as for `onJoin`.
+   */
+  readonly onEmit?: (attempt: EmitAttempt<E>) => HookVerdict;
+  /**
+   * Called when `onJoin` or `onEmit` throws or rejects. The attempt is refused, and the client
+   * is not told why. Defaults to `console.error`. Do not throw from it.
+   */
+  readonly onHookError?: (error: unknown) => void;
   /** Clock used for envelope timestamps. Injectable for tests. */
   readonly now?: () => number;
 }
@@ -119,7 +144,8 @@ interface Connection {
  * Start a live-wire server. Resolves once it is listening.
  *
  * Scope today: rooms, join and leave, validated emits, per-room sequenced fan-out, replay
- * on rejoin and back-pressure. Moderation and horizontal scaling are tracked in ROADMAP.md.
+ * on rejoin, back-pressure and authorization hooks. Moderation and horizontal scaling are
+ * tracked in ROADMAP.md.
  */
 export async function createLiveWireServer<E extends EventMap>(
   options: LiveWireServerOptions<E>,
@@ -131,6 +157,9 @@ export async function createLiveWireServer<E extends EventMap>(
     replayBufferSize = 1000,
     roomGraceMs = 30_000,
     highWaterMarkBytes = 1024 * 1024,
+    onJoin,
+    onEmit,
+    onHookError = (error) => console.error("live-wire: a hook failed, so it refused", error),
     now = Date.now,
   } = options;
   // Zero or NaN would quietly turn a limit off: `ws` reads maxPayload 0 as "no limit".
@@ -183,7 +212,7 @@ export async function createLiveWireServer<E extends EventMap>(
     return seq;
   }
 
-  wss.on("connection", (socket) => {
+  wss.on("connection", (socket, request) => {
     // `ws` reports a frame it refuses (too large, or not valid WebSocket) as an `error`, then
     // closes this socket with the matching code. With no listener, Node would throw and one
     // bad client would take the whole server down. `close` does the cleanup.
@@ -200,7 +229,63 @@ export async function createLiveWireServer<E extends EventMap>(
     connections.add(connection);
     const send = (message: RawServerMessage) => outbox.send(message);
 
-    socket.on("message", (raw, isBinary) => {
+    function removeFromRoom(roomId: string): void {
+      rooms.leave(roomId, connection);
+      outbox.reset(roomId);
+      connection.rooms.delete(roomId);
+    }
+
+    function acceptJoin(message: Extract<RawClientMessage, { kind: "join" }>): void {
+      const room = rooms.join(message.roomId, connection);
+      connection.rooms.add(message.roomId);
+      // ADR 0001: `joined` always comes first, then the replay or `replay_unavailable`.
+      // Live events that arrive during the replay wait their turn in the room's buffer.
+      outbox.reset(room.id);
+      send({
+        v: PROTOCOL_VERSION,
+        kind: "joined",
+        roomId: room.id,
+        seq: room.seq,
+        epoch: room.epoch,
+      });
+      if (message.sinceSeq === undefined) return;
+      const missed = room.seq - message.sinceSeq;
+      // A seq from another epoch can fit this room's range by accident. Without an epoch
+      // there is only the range to go by.
+      const epochChanged = message.epoch !== undefined && message.epoch !== room.epoch;
+      const canReplay = !epochChanged && room.replay.canReplayAfter(message.sinceSeq);
+      if (canReplay) {
+        outbox.replay(room.id, room.replay, message.sinceSeq);
+      } else {
+        send({
+          v: PROTOCOL_VERSION,
+          kind: "error",
+          code: "replay_unavailable",
+          message: `Events after seq ${message.sinceSeq} cannot be replayed; resync from a snapshot`,
+          roomId: room.id,
+        });
+      }
+      // TODO(load-test, week 8): also report the gap in time (now minus the ts of the
+      // last frame the client saw) once the time bound on the buffer is decided.
+      options.onRejoin?.({
+        roomId: room.id,
+        sinceSeq: message.sinceSeq,
+        roomSeq: room.seq,
+        epochChanged,
+        missed,
+        outcome: canReplay ? "replayed" : "unavailable",
+        replayed: canReplay ? missed : 0,
+        oldestSeq: room.replay.oldestSeq,
+      });
+    }
+
+    function acceptEmit(message: EmitMessage<E>): void {
+      // TODO(moderation, week 7): route events marked as moderated into the
+      // approve-before-broadcast queue instead of fanning out immediately.
+      fanOut(message.roomId, message.type, message.data);
+    }
+
+    function handleFrame(raw: RawData, isBinary: boolean): void | Promise<void> {
       if (isBinary) {
         send({
           v: PROTOCOL_VERSION,
@@ -240,53 +325,24 @@ export async function createLiveWireServer<E extends EventMap>(
             });
             return;
           }
-          const room = rooms.join(message.roomId, connection);
-          connection.rooms.add(message.roomId);
-          // ADR 0001: `joined` always comes first, then the replay or `replay_unavailable`.
-          // Live events that arrive during the replay wait their turn in the room's buffer.
-          outbox.reset(room.id);
-          send({
-            v: PROTOCOL_VERSION,
-            kind: "joined",
-            roomId: room.id,
-            seq: room.seq,
-            epoch: room.epoch,
-          });
-          if (message.sinceSeq === undefined) return;
-          const missed = room.seq - message.sinceSeq;
-          // A seq from another epoch can fit this room's range by accident. Without an epoch
-          // there is only the range to go by.
-          const epochChanged = message.epoch !== undefined && message.epoch !== room.epoch;
-          const canReplay = !epochChanged && room.replay.canReplayAfter(message.sinceSeq);
-          if (canReplay) {
-            outbox.replay(room.id, room.replay, message.sinceSeq);
-          } else {
+          if (!onJoin) return acceptJoin(message);
+          const { roomId } = message;
+          return isAllowed(onJoin, { request, roomId }, onHookError).then((allowed) => {
+            if (allowed) return acceptJoin(message);
+            // A member may be asking for a replay. A refusal then takes it out of the room, so
+            // both ends agree that a refused client is not in it.
+            if (connection.rooms.has(roomId)) removeFromRoom(roomId);
             send({
               v: PROTOCOL_VERSION,
               kind: "error",
-              code: "replay_unavailable",
-              message: `Events after seq ${message.sinceSeq} cannot be replayed; resync from a snapshot`,
-              roomId: room.id,
+              code: "join_forbidden",
+              message: "Not allowed to join this room",
+              roomId,
             });
-          }
-          // TODO(load-test, week 8): also report the gap in time (now minus the ts of the
-          // last frame the client saw) once the time bound on the buffer is decided.
-          options.onRejoin?.({
-            roomId: room.id,
-            sinceSeq: message.sinceSeq,
-            roomSeq: room.seq,
-            epochChanged,
-            missed,
-            outcome: canReplay ? "replayed" : "unavailable",
-            replayed: canReplay ? missed : 0,
-            oldestSeq: room.replay.oldestSeq,
           });
-          return;
         }
         case "leave": {
-          rooms.leave(message.roomId, connection);
-          outbox.reset(message.roomId);
-          connection.rooms.delete(message.roomId);
+          removeFromRoom(message.roomId);
           send({ v: PROTOCOL_VERSION, kind: "left", roomId: message.roomId });
           return;
         }
@@ -301,18 +357,36 @@ export async function createLiveWireServer<E extends EventMap>(
             });
             return;
           }
-          // TODO(moderation, week 7): route events marked as moderated into the
-          // approve-before-broadcast queue instead of fanning out immediately.
-          fanOut(message.roomId, message.type, message.data);
-          return;
+          if (!onEmit) return acceptEmit(message);
+          const { roomId, type, data } = message;
+          // The decoder has matched `data` to `type`, which TypeScript cannot follow for a
+          // registry it does not know yet.
+          const attempt = { request, roomId, type, data } as EmitAttempt<E>;
+          return isAllowed(onEmit, attempt, onHookError).then((allowed) => {
+            if (allowed) return acceptEmit(message);
+            send({
+              v: PROTOCOL_VERSION,
+              kind: "error",
+              code: "emit_forbidden",
+              message: `Not allowed to emit "${type}" in this room`,
+              roomId,
+            });
+          });
         }
       }
-    });
+    }
+
+    const inbox = new Inbox(socket);
+    socket.on("message", (raw, isBinary) => inbox.push(() => handleFrame(raw, isBinary)));
 
     socket.on("close", () => {
-      for (const roomId of connection.rooms) rooms.leave(roomId, connection);
-      connection.rooms.clear();
       connections.delete(connection);
+      // In line behind the frames that came first. An emit the client sent before it left still
+      // counts, and a join still waiting for its hook cannot add a closed connection for good.
+      inbox.push(() => {
+        for (const roomId of connection.rooms) rooms.leave(roomId, connection);
+        connection.rooms.clear();
+      });
     });
   });
 

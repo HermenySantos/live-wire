@@ -365,7 +365,8 @@ export function createLiveWireClient<E extends EventMap>(
           return;
         }
         // A refused room would be refused again on every reconnect.
-        if (message.code === "too_many_rooms" && message.roomId) {
+        const refused = message.code === "too_many_rooms" || message.code === "join_forbidden";
+        if (refused && message.roomId) {
           wantedRooms.delete(message.roomId);
           dropRoom(message.roomId, new Error(message.message));
         }

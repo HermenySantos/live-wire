@@ -1,7 +1,7 @@
 # @live-wire/server
 
 Minimal typed WebSocket server on `ws`: rooms, join and leave, per-room sequenced fan-out,
-replay on rejoin and back-pressure.
+replay on rejoin, back-pressure and authorization hooks.
 See the [root README](../../README.md).
 
 ## Limits
@@ -14,6 +14,29 @@ See the [root README](../../README.md).
 
 Fixed by the protocol: a room id is 1 to 128 characters from `A-Z a-z 0-9 _ . : -`, an event
 name is 1 to 64 characters, and a payload nests at most 64 arrays and objects.
+
+## Authorization
+
+- `onJoin({ request, roomId })` and `onEmit({ request, roomId, type, data })` answer `true` to
+  allow. They may be async. Without them, everything is allowed.
+- `onJoin` runs again on every rejoin after a drop or a gap. A refused member leaves the room.
+- `onEmit` runs on every emit, so look a user up once and keep the result:
+
+  ```ts
+  const users = new WeakMap<IncomingMessage, Promise<User>>();
+  function userOf(request: IncomingMessage): Promise<User> {
+    let user = users.get(request);
+    if (!user) {
+      user = loadUser(request.headers.cookie);
+      users.set(request, user);
+    }
+    return user;
+  }
+  ```
+
+- A hook that throws refuses, and the error goes to `onHookError` (`console.error` by default).
+- A connection's later frames wait for a pending hook. Give slow lookups a timeout.
+- `server.broadcast` does not ask `onEmit`.
 
 ## Slow connections
 
