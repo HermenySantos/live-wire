@@ -1,11 +1,21 @@
 import { availableParallelism } from "node:os";
 import type { z } from "zod";
+import { RedisProcess } from "../../redis/test/redis-process.ts";
 import type { ClientMethods } from "./client-process.ts";
 import { type Remote, start } from "./rpc.ts";
 import type { ServerMethods } from "./server-process.ts";
 
 /** Leave an option out to test the server's own default. */
-export type ServerOptions = z.input<ServerMethods["start"]["input"]>;
+export type ServerOptions = Omit<z.input<ServerMethods["start"]["input"]>, "redisUrl">;
+
+export interface HarnessOptions extends ServerOptions {
+  /** Server processes. Defaults to 1. More than one always share their rooms through Redis. */
+  readonly servers?: number;
+  /** Use Redis with a single server too. */
+  readonly redis?: boolean;
+}
+
+export type BroadcastPlan = Omit<z.input<ServerMethods["broadcast"]["input"]>, "share">;
 
 export interface JoinPlan {
   readonly group: string;
@@ -17,14 +27,23 @@ export interface JoinPlan {
   readonly overMs?: number;
 }
 
-/** One server process and several client processes. The server is always one started here. */
+/**
+ * Server processes, client processes and a Redis if needed. Everything under test is started
+ * here, never something that is already running.
+ */
 export class Harness {
+  readonly servers: readonly Remote<ServerMethods>[];
+  /** The first server, for tests that need only one. */
   readonly server: Remote<ServerMethods>;
+  readonly redis: RedisProcess | undefined;
   readonly #crowd: Remote<ClientMethods>[];
-  #url = "";
+  #urls: string[] = [];
 
-  private constructor(clientProcesses: number) {
-    this.server = start<ServerMethods>(new URL("./server-process.ts", import.meta.url));
+  private constructor(servers: number, clientProcesses: number, redis?: RedisProcess) {
+    const startServer = () => start<ServerMethods>(new URL("./server-process.ts", import.meta.url));
+    this.server = startServer();
+    this.servers = [this.server, ...Array.from({ length: servers - 1 }, startServer)];
+    this.redis = redis;
     this.#crowd = Array.from({ length: clientProcesses }, () =>
       start<ClientMethods>(new URL("./client-process.ts", import.meta.url)),
     );
@@ -32,17 +51,22 @@ export class Harness {
 
   /** Run a test against a new server, and stop every process afterwards. */
   static async run<T>(
-    options: ServerOptions,
+    { servers = 1, redis: useRedis = servers > 1, ...options }: HarnessOptions,
     test: (harness: Harness) => Promise<T>,
-    // One core for the server, the rest for the clients.
-    clientProcesses = Math.max(1, availableParallelism() - 1),
+    // One core for each server, the rest for the clients.
+    clientProcesses = Math.max(1, availableParallelism() - servers),
   ): Promise<T> {
-    const harness = new Harness(clientProcesses);
+    const redis = useRedis ? await RedisProcess.start() : undefined;
+    const harness = new Harness(servers, clientProcesses, redis);
     try {
-      harness.#url = await harness.server.call("start", options);
+      const start = { ...options, ...(redis ? { redisUrl: redis.url } : {}) };
+      harness.#urls = await Promise.all(
+        harness.servers.map((server) => server.call("start", start)),
+      );
       return await test(harness);
     } finally {
-      await Promise.all([harness.server, ...harness.#crowd].map((process) => process.stop()));
+      await Promise.all([...harness.servers, ...harness.#crowd].map((process) => process.stop()));
+      await redis?.remove();
     }
   }
 
@@ -55,10 +79,27 @@ export class Harness {
         const firstClient = Math.floor((clients * i) / n);
         const share = Math.floor((clients * (i + 1)) / n) - firstClient;
         const where = { group, firstClient, clients: share, firstRoom, rooms };
-        return process.call("join", { ...where, overMs, url: this.#url });
+        return process.call("join", { ...where, overMs, urls: this.#urls });
       }),
     );
     return sum(failed);
+  }
+
+  /** Broadcast to every room at a steady rate, with the servers taking turns. */
+  broadcast(plan: BroadcastPlan) {
+    const of = this.servers.length;
+    return Promise.all(
+      this.servers.map((server, index) =>
+        server.call("broadcast", { ...plan, share: { index, of } }),
+      ),
+    );
+  }
+
+  /** CPU time that Redis has used so far, in ms. 0 without Redis. */
+  async redisCpuMs(): Promise<number> {
+    const info = String((await this.redis?.command("INFO", "cpu")) ?? "");
+    const used = [...info.matchAll(/^used_cpu_(?:sys|user):([\d.]+)/gm)];
+    return sum(used.map(([, seconds]) => Number(seconds) * 1000));
   }
 
   async cut(group: string, ms: number): Promise<void> {
@@ -90,6 +131,6 @@ export class Harness {
   }
 }
 
-function sum(values: readonly number[]): number {
+export function sum(values: readonly number[]): number {
   return values.reduce((total, value) => total + value, 0);
 }

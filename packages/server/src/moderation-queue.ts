@@ -1,21 +1,8 @@
-import { randomUUID } from "node:crypto";
-import type { IncomingMessage } from "node:http";
 import { encode, PROTOCOL_VERSION } from "@live-wire/core";
-
-/** What a client emitted, before anyone approved it. */
-export interface Submission {
-  readonly type: string;
-  /** The payload after validation. */
-  readonly data: unknown;
-  /** When the server accepted it into the queue. */
-  readonly ts: number;
-  /** The request that opened the sender's connection. */
-  readonly submittedBy: IncomingMessage;
-}
+import type { Submission } from "./adapter.ts";
 
 export interface PendingItem extends Submission {
-  readonly id: string;
-  /** Place in the queue. Only used on this server, to know what a moderator already has. */
+  /** Place in the queue. Never sent, only used to know what a moderator already has. */
   readonly position: number;
   /** The encoded `pending` frame, shared by all moderators. */
   readonly frame: string;
@@ -24,37 +11,26 @@ export interface PendingItem extends Submission {
 /** One room's events that wait for a moderator, oldest first. */
 export class ModerationQueue {
   readonly #roomId: string;
-  readonly #capacity: number;
   readonly #items = new Map<string, PendingItem>();
-  #lastPosition = 0;
 
-  constructor(roomId: string, capacity: number) {
+  constructor(roomId: string) {
     this.#roomId = roomId;
-    this.#capacity = capacity;
   }
 
-  /** Undefined if the queue is full. */
-  add(submission: Submission): PendingItem | undefined {
-    if (this.#items.size >= this.#capacity) return undefined;
-    const { type, data, ts } = submission;
-    const id = randomUUID();
-    this.#lastPosition += 1;
-    const item: PendingItem = {
-      ...submission,
-      id,
-      position: this.#lastPosition,
-      frame: encode({
-        v: PROTOCOL_VERSION,
-        kind: "pending",
-        roomId: this.#roomId,
-        id,
-        ts,
-        type,
-        data,
-      }),
-    };
-    this.#items.set(id, item);
-    return item;
+  get size(): number {
+    return this.#items.size;
+  }
+
+  /** Positions must increase. */
+  add(submission: Submission, position: number): void {
+    const { id, type, data, ts } = submission;
+    const roomId = this.#roomId;
+    const frame = encode({ v: PROTOCOL_VERSION, kind: "pending", roomId, id, ts, type, data });
+    this.#items.set(id, { ...submission, position, frame });
+  }
+
+  get(id: string): PendingItem | undefined {
+    return this.#items.get(id);
   }
 
   /** Remove an event, so that it can be decided only once. Undefined if it is not here. */

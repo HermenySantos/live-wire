@@ -4,13 +4,14 @@ import { describe, expect, it } from "vitest";
 import { ModerationQueue } from "../src/moderation-queue.ts";
 
 const submittedBy = new IncomingMessage(new Socket());
-const say = (text: string) => ({ type: "chat", data: { text }, ts: 5, submittedBy });
 
-function setup(capacity = 10) {
-  const queue = new ModerationQueue("r", capacity);
+function setup() {
+  const queue = new ModerationQueue("r");
   const add = (text: string) => {
-    const item = queue.add(say(text));
-    if (!item) throw new Error("the queue is full");
+    const id = `id-${text}`;
+    queue.add({ id, type: "chat", data: { text }, ts: 5, submittedBy }, queue.size + 1);
+    const item = queue.get(id);
+    if (!item) throw new Error("it was not added");
     return item;
   };
   const texts = (position = 0) => [...queue.after(position)].map(({ data }) => data);
@@ -46,14 +47,5 @@ describe("ModerationQueue", () => {
     expect(queue.take(item.id)).toBe(item);
     expect(queue.take(item.id)).toBeUndefined();
     expect(queue.take("unknown")).toBeUndefined();
-  });
-
-  it("refuses events while it is full", () => {
-    const { queue, add } = setup(2);
-    const first = add("a");
-    add("b");
-    expect(queue.add(say("c"))).toBeUndefined();
-    queue.take(first.id);
-    expect(queue.add(say("c"))).toBeDefined();
   });
 });

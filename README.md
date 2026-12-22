@@ -8,8 +8,8 @@ Zod. The server and the browser both get full type safety and runtime validation
 hand-written message types and no drift between the two ends of the wire.
 
 > **Status: early.** Roadmap started 14 December 2026. The core, a minimal server and a typed
-> client work today, with reconnect, replay, back-pressure, authorization hooks and moderation.
-> Horizontal scaling is on the [roadmap](./ROADMAP.md). APIs will change before 0.1.
+> client work today, with reconnect, replay, back-pressure, authorization hooks and moderation, on
+> one server or on several with Redis. APIs will change before 0.1.
 
 ## Why
 
@@ -198,6 +198,23 @@ client.onPending(({ roomId, items }) => {
 Everyone else gets approved questions through `client.on("question", ...)`, in the order they
 were approved.
 
+### Several servers
+
+One option lets a room have members on many server processes, with Redis in between:
+
+```ts
+import { redisAdapter } from "@live-wire/redis";
+
+const server = await createLiveWireServer({
+  events,
+  port: 8787,
+  adapter: redisAdapter({ url: "redis://localhost:6379" }),
+});
+```
+
+Order, replay and moderation work as before, and a client may reconnect to any of the servers. See
+[`packages/redis`](./packages/redis) for what happens when Redis fails.
+
 ### Errors, versions and limits
 
 Refusals arrive as typed codes, so the app can react instead of parsing strings:
@@ -220,13 +237,15 @@ limits on frame size, rooms per connection and room ids are listed in the
 | [`@live-wire/core`](./packages/core)     | `defineEvents`, the typed message envelope (`seq`, `roomId`, `ts`), encode and decode with validation                                 |
 | [`@live-wire/server`](./packages/server) | Minimal server on [`ws`](https://github.com/websockets/ws): rooms, join and leave, sequenced fan-out, replay buffer, moderation queue |
 | [`@live-wire/client`](./packages/client) | Browser client with typed `on` and `emit`, sequence tracking, gap replay, automatic reconnect                                         |
+| [`@live-wire/redis`](./packages/redis)   | Adapter that shares rooms between several server processes                                                                            |
 
-## How far one server goes
+## How far it goes
 
 On a 4-core cloud VM, one Node process let in about 4,000 clients per second, held 10,000
 connections at 12 KiB each and delivered 25,000 events per second to clients with a p50 of about
 1 ms, over loopback. The ceiling was 32,000 to 40,000. See [the load test](./docs/load-test.md) for
-what these numbers cover and what they do not. Run your own with `pnpm loadtest go-live`.
+what these numbers cover and what they do not. Three processes sharing their rooms through Redis
+delivered 90,000 per second, on a machine where one stopped at 50,000. Run your own with `pnpm loadtest go-live`.
 
 ## Wire protocol
 
@@ -246,7 +265,8 @@ Every frame is a versioned JSON envelope. Server events look like this:
 
 `seq` is assigned by the server, strictly increasing per room until the server restarts or the
 room expires. The full design, including ordering, replay, back-pressure and moderation, is in
-[ADR 0001](./docs/design/0001-architecture.md).
+[ADR 0001](./docs/design/0001-architecture.md), and rooms on several servers are in
+[ADR 0002](./docs/design/0002-redis.md).
 
 ## Roadmap
 
@@ -260,7 +280,7 @@ room expires. The full design, including ordering, replay, back-pressure and mod
 - [x] Written and tested ordering guarantees, `onJoin` and `onEmit` authorization hooks
 - [x] Approve-before-broadcast moderation queue
 - [x] Load-test harness and [baseline numbers](./docs/load-test.md) for one Node process
-- [ ] Redis pub/sub adapter for multiple Node processes
+- [x] Redis pub/sub adapter for multiple Node processes
 - [ ] Broker adapter (NATS or Kafka) and the scaling write-up
 - [ ] Published packages on npm with ESM builds
 

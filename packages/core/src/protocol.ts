@@ -17,6 +17,12 @@ export const CLOSE_SLOW_CONSUMER = 4008;
 export const CLOSE_FRAME_TOO_LARGE = 1009;
 
 /**
+ * The registered WebSocket close code for "try again later". The server cannot take a join right
+ * now, because the state it shares with other servers is out of reach. The client reconnects.
+ */
+export const CLOSE_TRY_AGAIN_LATER = 1013;
+
+/**
  * WebSocket close code for a client with no protocol version in common with the server. The
  * client should not reconnect: it needs an update, which in a browser means a page reload.
  */
@@ -84,6 +90,7 @@ export const errorCodeSchema = z.enum([
   "not_pending",
   "replay_unavailable",
   "unsupported_version",
+  "unavailable",
 ]);
 
 /** Messages the server sends to a client. */
@@ -101,7 +108,8 @@ export const serverMessageSchema = z.discriminatedUnion("kind", [
    * Sent after a join. `seq` is the last sequence number issued in the room. The server
    * always sends `epoch`; it is optional so that adding it did not break protocol version 1.
    * `moderator` is only there, and true, when the server made this client a moderator. The
-   * room's whole queue then follows as `pending` frames.
+   * room's whole queue then follows as `pending` frames. It also comes unasked, followed by
+   * `replay_unavailable`, when the server lost the room's history while the client was in it.
    */
   z.object({
     v: version,
