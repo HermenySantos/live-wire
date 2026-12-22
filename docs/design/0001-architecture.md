@@ -55,9 +55,8 @@ Server to client:
 | `skipped` | `v`, `roomId`, `fromSeq`, `toSeq` (both included)            |
 | `error`   | `v`, `code`, `message`, `roomId?`                            |
 
-- `v` is the protocol version. A breaking change bumps it.
-- `roomId` is 1 to 128 characters from `[A-Za-z0-9_.:-]`, safe to use as a Redis key or
-  broker subject without escaping.
+- `v` is the protocol version. A breaking change bumps it. See "Version negotiation".
+- `roomId` is 1 to 128 characters from `[A-Za-z0-9_.:-]`. See "Limits".
 - `seq` is a per-room integer assigned by whichever node owns the room. It starts at 1 and
   increases by exactly 1 per event.
 - `epoch` names one run of a room's `seq` counter. It is a random string that the server picks
@@ -68,6 +67,75 @@ Server to client:
   for ordering.
 - Payloads (`data`) are validated against the event's schema on the server, and again on the
   client, so a compromised or buggy peer cannot inject malformed data into application code.
+- A payload may nest at most 64 arrays and objects. Parsing deeper JSON works, but encoding
+  it again overflows the stack, so a small frame of brackets could stop the server.
+
+### Errors
+
+Every refusal reaches the application as a typed code, never as a string to parse. `message`
+is for logs, and is kept short however bad the input was.
+
+| code                  | cause                                        | connection |
+| --------------------- | -------------------------------------------- | ---------- |
+| `invalid_json`        | the frame is not JSON                        | stays open |
+| `unsupported_version` | `v` is not a version the server speaks       | stays open |
+| `invalid_envelope`    | a field is missing or invalid, or binary     | stays open |
+| `unknown_event`       | an emit with a type the server does not have | stays open |
+| `invalid_payload`     | `data` fails the event's schema or depth     | stays open |
+| `not_in_room`         | an emit to a room that was not joined        | stays open |
+| `too_many_rooms`      | a join over the limit per connection         | stays open |
+| `replay_unavailable`  | see Ordering and replay                      | stays open |
+
+- `roomId` is set when the envelope was valid, so an application can tell which room an error
+  is about. Emits have no id, so an error does not say which emit it answers.
+- The client adds two codes of its own. `decode_failed` is a frame it could not read, with the
+  decoder's code in `reason`. `frame_too_large` stands for close code 1009. The server cannot
+  send an error frame there, because the rest of the connection is unreadable.
+- The client checks room ids, join options and payloads before sending, and fails the call
+  itself. A malformed join would otherwise wait for an answer that cannot name its room.
+
+### Limits
+
+| limit                      | value                         | over the limit              |
+| -------------------------- | ----------------------------- | --------------------------- |
+| incoming frame             | 64 KiB (`maxPayloadBytes`)    | connection closed with 1009 |
+| rooms per connection       | 32 (`maxRoomsPerConnection`)  | `too_many_rooms`            |
+| bytes waiting for a client | 1 MiB (`highWaterMarkBytes`)  | see Back-pressure           |
+| room id                    | 1 to 128 of `[A-Za-z0-9_.:-]` | `invalid_envelope`          |
+| event name                 | 1 to 64 characters            | `defineEvents` throws       |
+| payload nesting            | 64 arrays and objects         | `invalid_payload`           |
+
+- The first three are server options. The rest are part of the protocol, because both ends
+  check them and must agree.
+- The frame limit counts UTF-8 bytes of the whole frame, envelope included. It is enforced by
+  `ws` before the frame is held in memory. 64 KiB is far above a chat message or a vote, and
+  small enough that a crowd of clients cannot fill memory with half-sent frames.
+- The room limit counts rooms the connection is in now. Joining one of them again is free.
+- Frames from the server have no size limit of their own. The application controls what it
+  broadcasts, and the high-water mark bounds what can wait for one client.
+- Room ids are case-sensitive. No characters need escaping in a Redis key or a URL path. `.`
+  separates tokens in a NATS subject, so a broker adapter has to account for it.
+
+### Version negotiation
+
+- The version is agreed in the WebSocket handshake, through the standard subprotocol list. The
+  client offers `live-wire.v<N>` for every version it speaks, then plain `live-wire`. The
+  server answers with its newest version that the client also offered. This costs no round
+  trip, and when a room goes live a `hello` exchange would cost every client one.
+- If they share no version, the server answers `live-wire`, which means "no version in
+  common", and closes with code 4010. Refusing the handshake would be simpler, but a browser
+  hides the reason, and the client would retry without end. These two names and the code can
+  never change, because they are what peers of different versions still understand.
+- A client that gets this answer reports `unsupported_version` to the application and closes
+  for good. In a browser the fix is a page reload that loads a newer client.
+- A new version is therefore deployed to servers first, with the old one still supported. A
+  newer client that reaches an old server in the middle of a deploy would stay closed.
+- A client that offers no subprotocol is taken to speak version 1, which keeps command line
+  tools usable. Every frame still carries `v`, and a wrong one gets an `unsupported_version`
+  error instead of a complaint about the envelope.
+- Adding an optional field, a frame kind, an error code or an event type does not bump `v`.
+  Peers ignore a field they do not know, and report a frame they do not know and carry on.
+  Removing or changing the meaning of anything does bump it.
 
 ### Ordering and replay
 
@@ -102,6 +170,10 @@ Server to client:
   Back-pressure). The client moves `lastSeq` to `toSeq`. Without it, every dropped event
   would look like a gap and be replayed to the client that was too slow for it. The range
   has a start so that a real loss just before it is still noticed as a gap.
+- An event the client cannot decode, because its type is unknown or its payload is invalid,
+  still has a valid envelope. The client reports the error and moves `lastSeq` past it.
+  Otherwise the event would look like a gap, and its replay would fail in the same way without
+  end. This is what lets a server add an event type while older clients are connected.
 - A client never surfaces `replay_unavailable` as a failure. It tells the application to
   resync, moves its `lastSeq` to the `joined` seq and keeps delivering live events.
 - The server reports every `join` with `sinceSeq` (events missed, outcome, whether the epoch
@@ -113,7 +185,8 @@ Server to client:
 ### Reconnect
 
 - The client replaces a dropped socket until the application calls `close()`, whatever the
-  close code, including when the very first attempt fails. There is no attempt limit.
+  close code, including when the very first attempt fails. There is no attempt limit. The one
+  exception is a server with no protocol version in common, where a retry cannot help.
 - The wait before attempt `n` is random between 0 and `min(10 s, 1 s * 2^(n - 1))` (full
   jitter), so an audience that dropped together does not come back together. The 10 second
   cap is well under the server's 30 second room grace period, so rooms survive short outages.
@@ -164,8 +237,7 @@ Server to client:
   load test will check the default.
 - `server.metrics()` reports queue depth and the totals of dropped events, coalesced events
   and slow disconnects.
-- Incoming frames are capped by `maxPayloadBytes` at the `ws` layer, and emits per connection
-  will be rate limited.
+- Emits per connection will be rate limited.
 
 ### Moderation
 

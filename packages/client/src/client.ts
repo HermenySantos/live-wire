@@ -1,5 +1,8 @@
 import {
+  clientMessageSchema,
+  type DecodeError,
   decodeServerMessage,
+  describeIssues,
   type ErrorCode,
   type EventData,
   type EventEnvelope,
@@ -10,6 +13,8 @@ import {
   encode,
   PROTOCOL_VERSION,
   type RawClientMessage,
+  roomIdSchema,
+  SUPPORTED_VERSIONS,
 } from "@live-wire/core";
 import type { BackoffOptions } from "./backoff.ts";
 import { type ConnectionStatus, openConnection, type WebSocketConstructor } from "./connection.ts";
@@ -42,7 +47,16 @@ export type EventHandler<E extends EventMap, K extends EventName<E>> = (
 ) => void;
 
 export interface LiveWireError {
-  readonly code: ErrorCode | "decode_failed";
+  /**
+   * `decode_failed` is raised by this client. `frame_too_large` means the server dropped the
+   * connection over an emit above its size limit: the emit is lost, and the client reconnects.
+   * `unsupported_version` means the server cannot
+   * talk to it, and the client has closed: ask the user to reload. Every other code answers
+   * something this client sent.
+   */
+  readonly code: ErrorCode | "decode_failed" | "frame_too_large";
+  /** Why a frame could not be decoded. Only set with `decode_failed`. */
+  readonly reason?: DecodeError["code"];
   readonly message: string;
   readonly roomId?: string;
 }
@@ -85,12 +99,14 @@ export interface LiveWireClient<E extends EventMap> {
    *
    * The client stays in the room across reconnects until `leave`. A join made while offline
    * is sent once the connection opens. Rejects if the server refuses, or if the
-   * client closes, or leaves and loses the connection, before the server confirms.
+   * client closes, or leaves and loses the connection, before the server confirms. Rejects
+   * with a TypeError, without asking the server, if the room id or options are not valid.
    */
   join(roomId: string, options?: JoinOptions): Promise<{ seq: number }>;
+  /** Throws a TypeError on an invalid room id. */
   leave(roomId: string): void;
   /**
-   * Validate locally, then send. Throws a TypeError on an invalid payload, and an Error
+   * Validate locally, then send. Throws a TypeError on an invalid room id or payload, and an Error
    * while the connection is not open: emits are never queued, so the app decides whether a
    * late one still makes sense.
    */
@@ -129,6 +145,11 @@ function toText(data: unknown): string {
   return String(data);
 }
 
+function assertRoomId(roomId: string): void {
+  const valid = roomIdSchema.safeParse(roomId);
+  if (!valid.success) throw new TypeError(`Invalid room id: ${describeIssues(valid.error)}`);
+}
+
 function leftBeforeJoined(roomId: string): Error {
   return new Error(`Left room "${roomId}" before the join was confirmed`);
 }
@@ -160,6 +181,9 @@ export function createLiveWireClient<E extends EventMap>(
   /** Rooms with a gap-triggered rejoin in flight, so a burst of gaps sends one request. */
   const replaying = new Set<string>();
 
+  /** Why the client is, or would be, closed. Joins and `ready` reject with it. */
+  let closeReason = `live-wire client closed (${url})`;
+
   let markReady: () => void;
   let failReady: (reason: Error) => void;
   const ready = new Promise<void>((resolve, reject) => {
@@ -178,7 +202,19 @@ export function createLiveWireClient<E extends EventMap>(
     },
     onMessage: handleMessage,
     onStatus: handleStatus,
+    onFrameTooLarge: () =>
+      reportError({
+        code: "frame_too_large",
+        message: "The server closed the connection because an emit was over its frame size limit",
+      }),
+    onUnsupportedVersion: handleUnsupportedVersion,
   });
+
+  function handleUnsupportedVersion(): void {
+    const spoken = SUPPORTED_VERSIONS.join(", ");
+    closeReason = `The server does not support this client's protocol version (${spoken})`;
+    reportError({ code: "unsupported_version", message: closeReason });
+  }
 
   function handleStatus(status: ConnectionStatus): void {
     switch (status.state) {
@@ -196,7 +232,7 @@ export function createLiveWireClient<E extends EventMap>(
         }
         break;
       case "closed": {
-        const reason = new Error(`live-wire client closed (${url})`);
+        const reason = new Error(closeReason);
         failReady(reason);
         for (const roomId of pendingJoins.keys()) rejectJoins(roomId, reason);
         break;
@@ -257,14 +293,20 @@ export function createLiveWireClient<E extends EventMap>(
     return true;
   }
 
-  function dispatch(envelope: EventEnvelope<E>): void {
-    const previous = seqByRoom.get(envelope.roomId);
-    // Duplicates (for example where a replay overlaps live events) are dropped.
-    if (previous !== undefined && envelope.seq <= previous) return;
-    // Never deliver out of order.
-    if (previous !== undefined && replayGap(envelope.roomId, previous, envelope.seq)) return;
-    seqByRoom.set(envelope.roomId, envelope.seq);
+  /**
+   * Move past the event at `seq`. False if it must not be delivered now: it is a duplicate
+   * (for example where a replay overlaps live events), or it would be out of order.
+   */
+  function advance(roomId: string, seq: number): boolean {
+    const previous = seqByRoom.get(roomId);
+    if (previous !== undefined && seq <= previous) return false;
+    if (previous !== undefined && replayGap(roomId, previous, seq)) return false;
+    seqByRoom.set(roomId, seq);
+    return true;
+  }
 
+  function dispatch(envelope: EventEnvelope<E>): void {
+    if (!advance(envelope.roomId, envelope.seq)) return;
     const meta: EventMeta = { roomId: envelope.roomId, seq: envelope.seq, ts: envelope.ts };
     for (const handler of handlers.get(envelope.type) ?? []) handler(envelope.data, meta);
   }
@@ -272,7 +314,17 @@ export function createLiveWireClient<E extends EventMap>(
   function handleMessage(data: unknown): void {
     const decoded = decodeServerMessage(events, toText(data));
     if (!decoded.ok) {
-      reportError({ code: "decode_failed", message: decoded.error.message });
+      const { code, message, roomId, seq } = decoded.error;
+      // An event this client cannot read, for example a type newer than the client, still
+      // has a place in the room. Left out, it would look like a gap, and its replay would
+      // fail the same way, over and over.
+      if (roomId !== undefined && seq !== undefined && !advance(roomId, seq)) return;
+      reportError({
+        code: "decode_failed",
+        reason: code,
+        message,
+        ...(roomId === undefined ? {} : { roomId }),
+      });
       return;
     }
     const message = decoded.value;
@@ -345,7 +397,16 @@ export function createLiveWireClient<E extends EventMap>(
     join(roomId, joinOptions = {}) {
       return new Promise((resolve, reject) => {
         if (connection.status.state === "closed") {
-          reject(new Error(`live-wire client closed (${url})`));
+          reject(new Error(closeReason));
+          return;
+        }
+        // The server could not name the room in its answer to a malformed join, so the promise
+        // would never settle.
+        const { sinceSeq, epoch } = joinOptions;
+        const frame = { v: PROTOCOL_VERSION, kind: "join", roomId, sinceSeq, epoch };
+        const valid = clientMessageSchema.safeParse(frame);
+        if (!valid.success) {
+          reject(new TypeError(`Invalid join: ${describeIssues(valid.error)}`));
           return;
         }
         const waiters = pendingJoins.get(roomId) ?? [];
@@ -362,6 +423,7 @@ export function createLiveWireClient<E extends EventMap>(
       });
     },
     leave(roomId) {
+      assertRoomId(roomId);
       wantedRooms.delete(roomId);
       if (connection.isOpen) {
         sendRaw({ v: PROTOCOL_VERSION, kind: "leave", roomId });
@@ -371,6 +433,7 @@ export function createLiveWireClient<E extends EventMap>(
       dropRoom(roomId, leftBeforeJoined(roomId));
     },
     emit(roomId, type, data) {
+      assertRoomId(roomId);
       const payload = events.parse(type, data);
       if (!payload.ok) throw new TypeError(`Invalid payload for "${type}": ${payload.message}`);
       // Send what the caller passed; the server re-validates and applies transforms once.

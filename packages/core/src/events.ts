@@ -1,4 +1,18 @@
 import type { z } from "zod";
+import { describeIssues } from "./issues.ts";
+import { eventTypeSchema } from "./protocol.ts";
+
+/**
+ * How many arrays and objects a payload may nest inside each other. `JSON.parse` accepts any
+ * depth, but `JSON.stringify` and recursive schemas overflow the stack on a deep one, so a
+ * small frame of brackets could crash the server.
+ */
+export const MAX_PAYLOAD_DEPTH = 64;
+
+function isDeeperThan(value: unknown, limit: number): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  return limit === 0 || Object.values(value).some((child) => isDeeperThan(child, limit - 1));
+}
 
 /** A map from event name to the Zod schema of its payload. */
 export type EventMap = Record<string, z.ZodType>;
@@ -67,6 +81,14 @@ export function defineEvents<const E extends EventMap>(
     throw new Error("defineEvents: at least one event is required");
   }
 
+  for (const name of names) {
+    const valid = eventTypeSchema.safeParse(name);
+    // Every frame with this name would be refused, so fail at startup instead.
+    if (!valid.success) {
+      throw new Error(`defineEvents: bad event name "${name}": ${describeIssues(valid.error)}`);
+    }
+  }
+
   return Object.freeze({
     schemas,
     names,
@@ -78,9 +100,12 @@ export function defineEvents<const E extends EventMap>(
       if (!schema) {
         return { ok: false, message: `Unknown event "${type}"` };
       }
+      if (isDeeperThan(data, MAX_PAYLOAD_DEPTH)) {
+        return { ok: false, message: `Payload nests deeper than ${MAX_PAYLOAD_DEPTH} levels` };
+      }
       const result = schema.safeParse(data);
       if (!result.success) {
-        return { ok: false, message: result.error.message };
+        return { ok: false, message: describeIssues(result.error) };
       }
       return { ok: true, data: result.data as EventData<E, K> };
     },

@@ -121,7 +121,11 @@ describe("server and client", () => {
       raw.once("message", (data) => resolve(JSON.parse(data.toString()))),
     );
     raw.send(JSON.stringify({ v: 1, kind: "emit", roomId: "poll-1", type: "vote", data: {} }));
-    expect(await reply).toMatchObject({ kind: "error", code: "invalid_payload" });
+    expect(await reply).toMatchObject({
+      kind: "error",
+      code: "invalid_payload",
+      roomId: "poll-1",
+    });
     raw.close();
   });
 
