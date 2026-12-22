@@ -14,16 +14,21 @@ export {
   type EventName,
   type EventOptions,
   type EventRegistry,
+  MAX_PAYLOAD_DEPTH,
   type PayloadResult,
 } from "./events.ts";
+export { describeIssues } from "./issues.ts";
 export {
+  CLOSE_FRAME_TOO_LARGE,
   CLOSE_SLOW_CONSUMER,
+  CLOSE_UNSUPPORTED_VERSION,
   type ClientMessage,
   clientMessageSchema,
   type EmitMessage,
   type ErrorCode,
   type EventEnvelope,
   errorCodeSchema,
+  eventTypeSchema,
   PROTOCOL_VERSION,
   type RawClientMessage,
   type RawServerMessage,
@@ -31,3 +36,9 @@ export {
   type ServerMessage,
   serverMessageSchema,
 } from "./protocol.ts";
+export {
+  NO_COMMON_VERSION,
+  offeredSubprotocols,
+  SUPPORTED_VERSIONS,
+  selectSubprotocol,
+} from "./version.ts";

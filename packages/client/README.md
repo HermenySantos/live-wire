@@ -12,4 +12,21 @@ Typed browser client: `join`, `emit`, `on`, sequence tracking, replay and reconn
   never queued.
 - `reconnect: { baseDelayMs, maxDelayMs }` tunes the delays (1 and 10 seconds by default).
   `reconnect: false` turns retries off.
+- If the server does not speak the client's protocol version, the client reports
+  `unsupported_version` and closes for good. Ask the user to reload the page.
 - In Node, a client that is reconnecting keeps the process alive. Call `close()` when done.
+
+## Errors
+
+`client.onError` gets `{ code, message, roomId? }`. Switch on `code`; `message` is for logs.
+
+- From the server: `not_in_room`, `too_many_rooms`, `unknown_event`, `invalid_payload` and the
+  other codes in [ADR 0001](../../docs/design/0001-architecture.md#errors).
+- `frame_too_large`: an emit was over the server's size limit. It is lost, and the client
+  reconnects.
+- `decode_failed`: a frame from the server could not be read. `reason` says why. With
+  `unknown_event`, the server is probably newer than this client.
+- `unsupported_version`: see above.
+
+An invalid room id or payload never leaves the client: `join` rejects and `emit` throws with a
+`TypeError`.

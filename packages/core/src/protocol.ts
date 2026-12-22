@@ -10,6 +10,18 @@ export const PROTOCOL_VERSION = 1;
  */
 export const CLOSE_SLOW_CONSUMER = 4008;
 
+/**
+ * The standard WebSocket close code for a frame over the receiver's size limit. `ws` sends it
+ * by itself. No error frame comes first, because the connection cannot be used after it.
+ */
+export const CLOSE_FRAME_TOO_LARGE = 1009;
+
+/**
+ * WebSocket close code for a client with no protocol version in common with the server. The
+ * client should not reconnect: it needs an update, which in a browser means a page reload.
+ */
+export const CLOSE_UNSUPPORTED_VERSION = 4010;
+
 export const roomIdSchema = z
   .string()
   .min(1)
@@ -17,7 +29,7 @@ export const roomIdSchema = z
   .regex(/^[\w.:-]+$/, "roomId may only contain letters, digits, _ . : -");
 
 const version = z.literal(PROTOCOL_VERSION);
-const eventType = z.string().min(1).max(64);
+export const eventTypeSchema = z.string().min(1).max(64);
 const seq = z.number().int().nonnegative();
 /**
  * Names one run of a room's `seq` counter. A room that is created again, after a server
@@ -40,7 +52,7 @@ export const clientMessageSchema = z.discriminatedUnion("kind", [
     v: version,
     kind: z.literal("emit"),
     roomId: roomIdSchema,
-    type: eventType,
+    type: eventTypeSchema,
     data: z.unknown(),
   }),
 ]);
@@ -53,6 +65,7 @@ export const errorCodeSchema = z.enum([
   "not_in_room",
   "too_many_rooms",
   "replay_unavailable",
+  "unsupported_version",
 ]);
 
 /** Messages the server sends to a client. */
@@ -63,7 +76,7 @@ export const serverMessageSchema = z.discriminatedUnion("kind", [
     roomId: roomIdSchema,
     seq,
     ts: z.number().int().nonnegative(),
-    type: eventType,
+    type: eventTypeSchema,
     data: z.unknown(),
   }),
   /**

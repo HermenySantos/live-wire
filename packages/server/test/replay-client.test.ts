@@ -23,11 +23,14 @@ function lossyWebSocket(dropSeq: number): WebSocketConstructor {
     readonly #socket: WebSocket;
     #dropped = false;
 
-    constructor(url: string) {
-      this.#socket = new WebSocket(url);
+    constructor(url: string, protocols: string[]) {
+      this.#socket = new WebSocket(url, protocols);
     }
     get readyState(): number {
       return this.#socket.readyState;
+    }
+    get protocol(): string {
+      return this.#socket.protocol;
     }
     send(data: string): void {
       this.#socket.send(data);
@@ -35,9 +38,14 @@ function lossyWebSocket(dropSeq: number): WebSocketConstructor {
     close(code?: number, reason?: string): void {
       this.#socket.close(code, reason);
     }
-    addEventListener(type: string, listener: (event: { data: unknown }) => void): void {
+    addEventListener(
+      type: string,
+      listener: (event: { data: unknown; code: number }) => void,
+    ): void {
       if (type !== "message") {
-        this.#socket.on(type, () => listener({ data: undefined }));
+        this.#socket.on(type, (code: unknown) =>
+          listener({ data: undefined, code: typeof code === "number" ? code : 0 }),
+        );
         return;
       }
       this.#socket.on("message", (raw) => {
@@ -50,7 +58,7 @@ function lossyWebSocket(dropSeq: number): WebSocketConstructor {
           this.#dropped = true;
           return;
         }
-        listener({ data: text });
+        listener({ data: text, code: 0 });
       });
     }
   };

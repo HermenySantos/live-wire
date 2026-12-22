@@ -1,14 +1,18 @@
 import type { Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
+  CLOSE_UNSUPPORTED_VERSION,
   decodeClientMessage,
   type EventData,
   type EventMap,
   type EventName,
   type EventRegistry,
   encode,
+  NO_COMMON_VERSION,
   PROTOCOL_VERSION,
   type RawServerMessage,
+  SUPPORTED_VERSIONS,
+  selectSubprotocol,
 } from "@live-wire/core";
 import { WebSocketServer } from "ws";
 import { type DeliveryCounters, Outbox } from "./outbox.ts";
@@ -47,9 +51,15 @@ export interface LiveWireServerOptions<E extends EventMap> {
   /** Attach to an existing HTTP server instead of opening a port. */
   readonly server?: HttpServer;
   readonly path?: string;
-  /** Maximum incoming frame size in bytes. Defaults to 64 KiB. */
+  /**
+   * Maximum size of an incoming frame in bytes, envelope included. Defaults to 64 KiB. A
+   * larger frame closes the connection with code 1009.
+   */
   readonly maxPayloadBytes?: number;
-  /** Maximum rooms a single connection may join. Defaults to 32. */
+  /**
+   * Maximum rooms a single connection may be in at once. Defaults to 32. A join over the
+   * limit gets a `too_many_rooms` error, and the connection keeps the rooms it has.
+   */
   readonly maxRoomsPerConnection?: number;
   /** Event frames each room keeps for replay on rejoin. Defaults to 1,000. */
   readonly replayBufferSize?: number;
@@ -123,25 +133,33 @@ export async function createLiveWireServer<E extends EventMap>(
     highWaterMarkBytes = 1024 * 1024,
     now = Date.now,
   } = options;
-  if (!Number.isInteger(highWaterMarkBytes) || highWaterMarkBytes < 1) {
-    throw new RangeError(
-      `highWaterMarkBytes must be a positive integer, got ${highWaterMarkBytes}`,
-    );
+  // Zero or NaN would quietly turn a limit off: `ws` reads maxPayload 0 as "no limit".
+  const limits = { maxPayloadBytes, maxRoomsPerConnection, highWaterMarkBytes };
+  for (const [name, value] of Object.entries(limits)) {
+    if (!Number.isInteger(value) || value < 1) {
+      throw new RangeError(`${name} must be a positive integer, got ${value}`);
+    }
   }
 
   const rooms = new RoomRegistry<Connection>({ replayBufferSize, graceMs: roomGraceMs });
   const connections = new Set<Connection>();
   const counters: DeliveryCounters = { dropped: 0, coalesced: 0, slowDisconnects: 0 };
 
+  const socketOptions = {
+    maxPayload: maxPayloadBytes,
+    // Only called when the client offers subprotocols. A client that offers none is taken to
+    // speak version 1, and the `v` on its frames is checked either way.
+    handleProtocols: (offered: Set<string>) => selectSubprotocol(offered) ?? false,
+  };
   const wss = options.server
     ? new WebSocketServer({
+        ...socketOptions,
         server: options.server,
-        maxPayload: maxPayloadBytes,
         ...(options.path ? { path: options.path } : {}),
       })
     : new WebSocketServer({
+        ...socketOptions,
         port: options.port ?? 0,
-        maxPayload: maxPayloadBytes,
         ...(options.host ? { host: options.host } : {}),
         ...(options.path ? { path: options.path } : {}),
       });
@@ -166,6 +184,17 @@ export async function createLiveWireServer<E extends EventMap>(
   }
 
   wss.on("connection", (socket) => {
+    // `ws` reports a frame it refuses (too large, or not valid WebSocket) as an `error`, then
+    // closes this socket with the matching code. With no listener, Node would throw and one
+    // bad client would take the whole server down. `close` does the cleanup.
+    socket.on("error", () => {});
+
+    if (socket.protocol === NO_COMMON_VERSION) {
+      const reason = `supported versions: ${SUPPORTED_VERSIONS.join(", ")}`;
+      socket.close(CLOSE_UNSUPPORTED_VERSION, reason);
+      return;
+    }
+
     const outbox = new Outbox(socket, highWaterMarkBytes, counters);
     const connection: Connection = { outbox, rooms: new Set() };
     connections.add(connection);
@@ -184,7 +213,14 @@ export async function createLiveWireServer<E extends EventMap>(
 
       const decoded = decodeClientMessage(events, raw.toString());
       if (!decoded.ok) {
-        send({ v: PROTOCOL_VERSION, kind: "error", ...decoded.error });
+        const { code, message, roomId } = decoded.error;
+        send({
+          v: PROTOCOL_VERSION,
+          kind: "error",
+          code,
+          message,
+          ...(roomId === undefined ? {} : { roomId }),
+        });
         return;
       }
 
