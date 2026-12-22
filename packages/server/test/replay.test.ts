@@ -2,7 +2,7 @@ import { defineEvents, PROTOCOL_VERSION } from "@live-wire/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { z } from "zod";
-import { createLiveWireServer, type LiveWireServer } from "../src/index.ts";
+import { createLiveWireServer, type LiveWireServer, type RejoinReport } from "../src/index.ts";
 
 const events = defineEvents({ tick: z.object({ n: z.number().int() }) });
 type Events = typeof events.schemas;
@@ -17,7 +17,13 @@ describe("replay on rejoin", () => {
   let server: LiveWireServer<Events>;
   const sockets: WebSocket[] = [];
 
-  async function start(options: { replayBufferSize?: number; roomGraceMs?: number } = {}) {
+  async function start(
+    options: {
+      replayBufferSize?: number;
+      roomGraceMs?: number;
+      onRejoin?: (report: RejoinReport) => void;
+    } = {},
+  ) {
     server = await createLiveWireServer({ events, port: 0, host: "127.0.0.1", ...options });
   }
 
@@ -127,6 +133,25 @@ describe("replay on rejoin", () => {
     expect(after.frames).toMatchObject([
       { kind: "joined", seq: 0 },
       { kind: "error", code: "replay_unavailable" },
+    ]);
+  });
+
+  it("reports every rejoin gap through onRejoin", async () => {
+    const reports: RejoinReport[] = [];
+    await start({ replayBufferSize: 3, onRejoin: (report) => reports.push(report) });
+    await join("stage"); // a plain join is not a rejoin and is not reported
+    tick(5);
+
+    await join("stage", 3);
+    await join("stage", 1);
+    await join("stage", 5);
+
+    await expect.poll(() => reports.length).toBe(3);
+    const common = { roomId: "stage", roomSeq: 5, oldestSeq: 3 };
+    expect(reports).toEqual([
+      { ...common, sinceSeq: 3, missed: 2, outcome: "replayed", replayed: 2 },
+      { ...common, sinceSeq: 1, missed: 4, outcome: "unavailable", replayed: 0 },
+      { ...common, sinceSeq: 5, missed: 0, outcome: "replayed", replayed: 0 },
     ]);
   });
 });
