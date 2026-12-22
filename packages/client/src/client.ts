@@ -11,6 +11,7 @@ import {
   type EventName,
   type EventRegistry,
   encode,
+  type PendingEnvelope,
   PROTOCOL_VERSION,
   type RawClientMessage,
   roomIdSchema,
@@ -83,6 +84,24 @@ export interface ResyncNeeded {
   readonly seq: number;
 }
 
+/** An event that waits for a moderator. Checking `type` narrows `data`. */
+export type PendingEvent<E extends EventMap> = {
+  [K in EventName<E>]: {
+    readonly id: string;
+    /** Server time in epoch milliseconds when the event entered the queue. */
+    readonly ts: number;
+    readonly type: K;
+    readonly data: EventData<E, K>;
+  };
+}[EventName<E>];
+
+/** A room's moderation queue as this client knows it. */
+export interface PendingQueue<E extends EventMap> {
+  readonly roomId: string;
+  /** Everything that waits, oldest first. A new array on every change. */
+  readonly items: readonly PendingEvent<E>[];
+}
+
 export interface LiveWireClient<E extends EventMap> {
   /**
    * Resolves the first time the connection opens, however many attempts that takes. Rejects
@@ -120,6 +139,25 @@ export interface LiveWireClient<E extends EventMap> {
    * arriving and are delivered as usual. Returns an unsubscribe function.
    */
   onResync(handler: (resync: ResyncNeeded) => void): () => void;
+  /**
+   * Whether the server made this client a moderator of the room when it last joined. It can
+   * change on a reconnect, and is false after `leave`.
+   */
+  isModerator(roomId: string): boolean;
+  /**
+   * Called with the room's whole moderation queue on every change, for moderators only. After
+   * a join or reconnect the queue is empty first and then fills up one event at a time, so
+   * draw at most once per frame. Returns an unsubscribe function.
+   */
+  onPending(handler: (queue: PendingQueue<E>) => void): () => void;
+  /**
+   * Let a pending event through. It gets its place in the room now and reaches every member,
+   * and leaves `onPending` once the server has agreed. If another moderator was
+   * faster, `onError` gets `not_pending`. Throws while the connection is not open, like `emit`.
+   */
+  approve(roomId: string, id: string): void;
+  /** Drop a pending event. Its sender is not told. Otherwise the same as `approve`. */
+  reject(roomId: string, id: string): void;
   /** Highest seq seen for a room, or 0. Used for gap detection and replay. */
   lastSeq(roomId: string): number;
   /**
@@ -178,6 +216,9 @@ export function createLiveWireClient<E extends EventMap>(
   const epochByRoom = new Map<string, string>();
   /** The seq from the latest `joined` per room, so `replay_unavailable` knows where live resumes. */
   const joinedSeqByRoom = new Map<string, number>();
+  /** The moderation queue of each room this client moderates, by event id, oldest first. */
+  const pendingByRoom = new Map<string, Map<string, PendingEvent<E>>>();
+  const pendingHandlers = new Set<(queue: PendingQueue<E>) => void>();
   /** Rooms with a gap-triggered rejoin in flight, so a burst of gaps sends one request. */
   const replaying = new Set<string>();
 
@@ -249,6 +290,26 @@ export function createLiveWireClient<E extends EventMap>(
     epochByRoom.delete(roomId);
     joinedSeqByRoom.delete(roomId);
     replaying.delete(roomId);
+    if (pendingByRoom.delete(roomId)) reportPending(roomId);
+  }
+
+  function reportPending(roomId: string): void {
+    const items = [...(pendingByRoom.get(roomId)?.values() ?? [])];
+    for (const handler of pendingHandlers) handler({ roomId, items });
+  }
+
+  function addPending(envelope: PendingEnvelope<E>): void {
+    const { roomId, id, ts, type, data } = envelope;
+    // `data` was matched to `type` by the decoder, which TypeScript cannot follow here.
+    pendingByRoom.get(roomId)?.set(id, { id, ts, type, data } as PendingEvent<E>);
+    reportPending(roomId);
+  }
+
+  function moderate(roomId: string, id: string, decision: "approve" | "reject"): void {
+    const frame = { v: PROTOCOL_VERSION, kind: "moderate", roomId, id, decision } as const;
+    const valid = clientMessageSchema.safeParse(frame);
+    if (!valid.success) throw new TypeError(`Invalid ${decision}: ${describeIssues(valid.error)}`);
+    sendRaw(frame);
   }
 
   /** Forget a room this client is no longer in, along with any join still waiting on it. */
@@ -338,6 +399,10 @@ export function createLiveWireClient<E extends EventMap>(
         if (!seqByRoom.has(message.roomId)) seqByRoom.set(message.roomId, message.seq);
         // If this is a new epoch, `replay_unavailable` is the next frame and moves the seq too.
         if (message.epoch !== undefined) epochByRoom.set(message.roomId, message.epoch);
+        // Every join is a fresh decision about the role, and the server sends the queue again.
+        const wasModerator = pendingByRoom.delete(message.roomId);
+        if (message.moderator) pendingByRoom.set(message.roomId, new Map());
+        if (message.moderator || wasModerator) reportPending(message.roomId);
         const waiters = pendingJoins.get(message.roomId) ?? [];
         pendingJoins.delete(message.roomId);
         for (const { resolve } of waiters) resolve({ seq: message.seq });
@@ -351,6 +416,12 @@ export function createLiveWireClient<E extends EventMap>(
         seqByRoom.set(message.roomId, message.toSeq);
         return;
       }
+      case "pending":
+        addPending(message);
+        return;
+      case "resolved":
+        if (pendingByRoom.get(message.roomId)?.delete(message.id)) reportPending(message.roomId);
+        return;
       case "left":
         forgetRoom(message.roomId);
         return;
@@ -463,6 +534,21 @@ export function createLiveWireClient<E extends EventMap>(
       return () => {
         resyncHandlers.delete(handler);
       };
+    },
+    isModerator(roomId) {
+      return pendingByRoom.has(roomId);
+    },
+    onPending(handler) {
+      pendingHandlers.add(handler);
+      return () => {
+        pendingHandlers.delete(handler);
+      };
+    },
+    approve(roomId, id) {
+      moderate(roomId, id, "approve");
+    },
+    reject(roomId, id) {
+      moderate(roomId, id, "reject");
     },
     lastSeq(roomId) {
       return seqByRoom.get(roomId) ?? 0;

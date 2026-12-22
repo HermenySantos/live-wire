@@ -17,8 +17,17 @@ import {
   selectSubprotocol,
 } from "@live-wire/core";
 import { type RawData, WebSocketServer } from "ws";
-import { type EmitAttempt, type HookVerdict, isAllowed, type JoinAttempt } from "./hooks.ts";
+import {
+  ask,
+  type EmitAttempt,
+  type HookVerdict,
+  type JoinAttempt,
+  type JoinVerdict,
+  type ModerationRecord,
+  type ModerationStep,
+} from "./hooks.ts";
 import { Inbox } from "./inbox.ts";
+import type { PendingItem } from "./moderation-queue.ts";
 import { type DeliveryCounters, Outbox } from "./outbox.ts";
 import { RoomRegistry } from "./rooms.ts";
 
@@ -76,6 +85,11 @@ export interface LiveWireServerOptions<E extends EventMap> {
    */
   readonly highWaterMarkBytes?: number;
   /**
+   * Moderated events that may wait for a decision in one room. Defaults to 1,000. An emit
+   * over the limit gets a `queue_full` error and is not kept.
+   */
+  readonly maxPendingPerRoom?: number;
+  /**
    * Called on every `join` that carries `sinceSeq`, after the replay starts or the error is
    * sent. Use it to log rejoin gaps and size `replayBufferSize` from real numbers. It runs
    * inside the socket's message handler, so keep it cheap and do not throw.
@@ -86,20 +100,33 @@ export interface LiveWireServerOptions<E extends EventMap> {
    * `join_forbidden`. It runs on every join, including the rejoins the client sends after a
    * drop or a gap, and refusing a member removes it from the room.
    *
+   * Answer `"moderator"` to also let the client see and decide the room's moderation queue.
+   * Each join decides the role again. Required if any event is `moderated`, because without
+   * it there is nobody to approve them.
+   *
    * May be async. The connection's later frames wait for the answer, so give slow lookups a
    * timeout: a hook that never settles blocks its connection.
    */
-  readonly onJoin?: (attempt: JoinAttempt) => HookVerdict;
+  readonly onJoin?: (attempt: JoinAttempt) => JoinVerdict;
   /**
    * Decides whether a member may send an event. Without it, any member may send any event
    * type, including ones meant for the server only. A refusal answers `emit_forbidden` and
    * uses no seq. It runs after validation and before the event has a seq, and not for
-   * `broadcast`. May be async, as for `onJoin`.
+   * `broadcast`. May be async, as for `onJoin`. A moderated event is checked here first, so
+   * moderators only see what is allowed.
    */
   readonly onEmit?: (attempt: EmitAttempt<E>) => HookVerdict;
   /**
-   * Called when `onJoin` or `onEmit` throws or rejects. The attempt is refused, and the client
-   * is not told why. Defaults to `console.error`. Do not throw from it.
+   * Called for every moderated event when it enters the queue and when it is approved or
+   * rejected. Write it to your own storage to have an audit log: live-wire keeps none. It may
+   * be async, but nothing waits for it, so a failed write does not undo a decision. Not called
+   * for refused emits, or when a room and its queue expire.
+   */
+  readonly onModeration?: (record: ModerationRecord<E>) => void | Promise<void>;
+  /**
+   * Called when `onJoin`, `onEmit` or `onModeration` throws or rejects. After a failed `onJoin`
+   * or `onEmit` the attempt is refused, and the client is not told why. Defaults to
+   * `console.error`. Do not throw from it.
    */
   readonly onHookError?: (error: unknown) => void;
   /** Clock used for envelope timestamps. Injectable for tests. */
@@ -126,7 +153,10 @@ export interface LiveWireMetrics {
 export interface LiveWireServer<E extends EventMap> {
   /** The port actually bound (useful with `port: 0`). */
   readonly port: number;
-  /** Sequence and broadcast an event from the server side. Returns the assigned seq. */
+  /**
+   * Sequence and broadcast an event from the server side. Returns the assigned seq. The server
+   * is trusted, so a `moderated` event goes out at once too.
+   */
   broadcast<K extends EventName<E>>(roomId: string, type: K, data: EventData<E, K>): number;
   /** Number of connections currently in a room. */
   roomSize(roomId: string): number;
@@ -144,7 +174,7 @@ interface Connection {
  * Start a live-wire server. Resolves once it is listening.
  *
  * Scope today: rooms, join and leave, validated emits, per-room sequenced fan-out, replay
- * on rejoin, back-pressure and authorization hooks. Moderation and horizontal scaling are
+ * on rejoin, back-pressure, authorization hooks and a moderation queue. Horizontal scaling is
  * tracked in ROADMAP.md.
  */
 export async function createLiveWireServer<E extends EventMap>(
@@ -157,20 +187,37 @@ export async function createLiveWireServer<E extends EventMap>(
     replayBufferSize = 1000,
     roomGraceMs = 30_000,
     highWaterMarkBytes = 1024 * 1024,
+    maxPendingPerRoom = 1000,
     onJoin,
     onEmit,
-    onHookError = (error) => console.error("live-wire: a hook failed, so it refused", error),
+    onModeration,
+    onHookError = (error) => console.error("live-wire: a hook failed", error),
     now = Date.now,
   } = options;
   // Zero or NaN would quietly turn a limit off: `ws` reads maxPayload 0 as "no limit".
-  const limits = { maxPayloadBytes, maxRoomsPerConnection, highWaterMarkBytes };
+  const limits = {
+    maxPayloadBytes,
+    maxRoomsPerConnection,
+    highWaterMarkBytes,
+    maxPendingPerRoom,
+  };
   for (const [name, value] of Object.entries(limits)) {
     if (!Number.isInteger(value) || value < 1) {
       throw new RangeError(`${name} must be a positive integer, got ${value}`);
     }
   }
 
-  const rooms = new RoomRegistry<Connection>({ replayBufferSize, graceMs: roomGraceMs });
+  const moderated = events.names.filter((name) => events.moderated(name));
+  if (moderated.length > 0 && !onJoin) {
+    // Every such event would wait forever, which is better found now than during the event.
+    throw new TypeError(`"${moderated[0]}" is moderated, so onJoin has to name the moderators`);
+  }
+
+  const rooms = new RoomRegistry<Connection>({
+    replayBufferSize,
+    graceMs: roomGraceMs,
+    maxPendingPerRoom,
+  });
   const connections = new Set<Connection>();
   const counters: DeliveryCounters = { dropped: 0, coalesced: 0, slowDisconnects: 0 };
 
@@ -212,6 +259,14 @@ export async function createLiveWireServer<E extends EventMap>(
     return seq;
   }
 
+  function report(roomId: string, item: PendingItem, at: number, step: ModerationStep): void {
+    if (!onModeration) return;
+    const { id, type, data, submittedBy } = item;
+    // `data` was matched to `type` when it was decoded, which TypeScript cannot follow here.
+    const record = { roomId, id, type, data, at, submittedBy, ...step } as ModerationRecord<E>;
+    void ask(onModeration, record, onHookError);
+  }
+
   wss.on("connection", (socket, request) => {
     // `ws` reports a frame it refuses (too large, or not valid WebSocket) as an `error`, then
     // closes this socket with the matching code. With no listener, Node would throw and one
@@ -235,8 +290,11 @@ export async function createLiveWireServer<E extends EventMap>(
       connection.rooms.delete(roomId);
     }
 
-    function acceptJoin(message: Extract<RawClientMessage, { kind: "join" }>): void {
-      const room = rooms.join(message.roomId, connection);
+    function acceptJoin(
+      message: Extract<RawClientMessage, { kind: "join" }>,
+      role: "member" | "moderator",
+    ): void {
+      const room = rooms.join(message.roomId, connection, role);
       connection.rooms.add(message.roomId);
       // ADR 0001: `joined` always comes first, then the replay or `replay_unavailable`.
       // Live events that arrive during the replay wait their turn in the room's buffer.
@@ -247,7 +305,9 @@ export async function createLiveWireServer<E extends EventMap>(
         roomId: room.id,
         seq: room.seq,
         epoch: room.epoch,
+        ...(role === "moderator" ? { moderator: true } : {}),
       });
+      if (role === "moderator") outbox.followQueue(room.id, room.queue);
       if (message.sinceSeq === undefined) return;
       const missed = room.seq - message.sinceSeq;
       // A seq from another epoch can fit this room's range by accident. Without an epoch
@@ -280,9 +340,53 @@ export async function createLiveWireServer<E extends EventMap>(
     }
 
     function acceptEmit(message: EmitMessage<E>): void {
-      // TODO(moderation, week 7): route events marked as moderated into the
-      // approve-before-broadcast queue instead of fanning out immediately.
-      fanOut(message.roomId, message.type, message.data);
+      const { roomId, type, data } = message;
+      if (events.moderated(type)) submit(roomId, type, data);
+      else fanOut(roomId, type, data);
+    }
+
+    function submit(roomId: string, type: EventName<E>, data: unknown): void {
+      const room = rooms.get(roomId);
+      if (!room) return;
+      const item = room.queue.add({ type, data, ts: now(), submittedBy: request });
+      if (!item) {
+        send({
+          v: PROTOCOL_VERSION,
+          kind: "error",
+          code: "queue_full",
+          message: "Too many events are waiting for a moderator in this room",
+          roomId,
+        });
+        return;
+      }
+      report(roomId, item, item.ts, { action: "submitted" });
+      for (const moderator of room.moderators) moderator.outbox.continueFeeds();
+    }
+
+    function decide(message: Extract<RawClientMessage, { kind: "moderate" }>): void {
+      const { roomId, id, decision } = message;
+      const refuse = (code: "moderate_forbidden" | "not_pending", reason: string) =>
+        send({ v: PROTOCOL_VERSION, kind: "error", code, message: reason, roomId });
+
+      const room = rooms.get(roomId);
+      if (!room?.moderators.has(connection)) {
+        refuse("moderate_forbidden", "Only a moderator of this room may do that");
+        return;
+      }
+      // Taking it out first means that of two moderators only one can decide.
+      const item = room.queue.take(id);
+      if (!item) {
+        refuse("not_pending", "This event has already been decided, or the queue was lost");
+        return;
+      }
+      if (decision === "approve") {
+        // The queue holds only what `submit` put in, so the type is one of this registry's.
+        const seq = fanOut(roomId, item.type as EventName<E>, item.data);
+        report(roomId, item, now(), { action: "approved", decidedBy: request, seq });
+      } else {
+        report(roomId, item, now(), { action: "rejected", decidedBy: request });
+      }
+      for (const moderator of room.moderators) moderator.outbox.resolve(roomId, item);
     }
 
     function handleFrame(raw: RawData, isBinary: boolean): void | Promise<void> {
@@ -325,10 +429,11 @@ export async function createLiveWireServer<E extends EventMap>(
             });
             return;
           }
-          if (!onJoin) return acceptJoin(message);
+          if (!onJoin) return acceptJoin(message, "member");
           const { roomId } = message;
-          return isAllowed(onJoin, { request, roomId }, onHookError).then((allowed) => {
-            if (allowed) return acceptJoin(message);
+          return ask(onJoin, { request, roomId }, onHookError).then((verdict) => {
+            if (verdict === true) return acceptJoin(message, "member");
+            if (verdict === "moderator") return acceptJoin(message, "moderator");
             // A member may be asking for a replay. A refusal then takes it out of the room, so
             // both ends agree that a refused client is not in it.
             if (connection.rooms.has(roomId)) removeFromRoom(roomId);
@@ -362,8 +467,8 @@ export async function createLiveWireServer<E extends EventMap>(
           // The decoder has matched `data` to `type`, which TypeScript cannot follow for a
           // registry it does not know yet.
           const attempt = { request, roomId, type, data } as EmitAttempt<E>;
-          return isAllowed(onEmit, attempt, onHookError).then((allowed) => {
-            if (allowed) return acceptEmit(message);
+          return ask(onEmit, attempt, onHookError).then((verdict) => {
+            if (verdict === true) return acceptEmit(message);
             send({
               v: PROTOCOL_VERSION,
               kind: "error",
@@ -373,6 +478,9 @@ export async function createLiveWireServer<E extends EventMap>(
             });
           });
         }
+        case "moderate":
+          decide(message);
+          return;
       }
     }
 

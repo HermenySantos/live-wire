@@ -8,8 +8,8 @@ Zod. The server and the browser both get full type safety and runtime validation
 hand-written message types and no drift between the two ends of the wire.
 
 > **Status: early.** Roadmap started 14 December 2026. The core, a minimal server and a typed
-> client work today, with reconnect, replay, back-pressure and authorization hooks. Moderation
-> and horizontal scaling are on the [roadmap](./ROADMAP.md). APIs will change before 0.1.
+> client work today, with reconnect, replay, back-pressure, authorization hooks and moderation.
+> Horizontal scaling is on the [roadmap](./ROADMAP.md). APIs will change before 0.1.
 
 ## Why
 
@@ -165,6 +165,39 @@ A refused `join` rejects, and a refused `emit` arrives in `client.onError` as `e
 A slow check holds up only its own connection, and that connection's events keep their order.
 See [who sees what order](./docs/design/0001-architecture.md#ordering-guarantees).
 
+### Moderation
+
+Mark an event as `moderated`, and what the audience sends waits until a moderator approves it.
+`onJoin` says who the moderators are:
+
+```ts
+export const events = defineEvents(
+  { question: z.object({ text: z.string().max(280) }) },
+  { question: { moderated: true } },
+);
+
+const server = await createLiveWireServer({
+  events,
+  onJoin: async ({ request }) => ((await userOf(request)).isHost ? "moderator" : true),
+  onModeration: (record) => auditLog.write(record), // who sent it, who decided, and when
+});
+```
+
+A moderator's client keeps the room's queue, also across reconnects and with other moderators
+at work:
+
+```ts
+client.onPending(({ roomId, items }) => {
+  renderQueue(items, {
+    onApprove: (id) => client.approve(roomId, id), // now everyone gets it, with the next seq
+    onReject: (id) => client.reject(roomId, id),
+  });
+});
+```
+
+Everyone else gets approved questions through `client.on("question", ...)`, in the order they
+were approved.
+
 ### Errors, versions and limits
 
 Refusals arrive as typed codes, so the app can react instead of parsing strings:
@@ -182,11 +215,11 @@ limits on frame size, rooms per connection and room ids are listed in the
 
 ## Packages
 
-| Package                                  | What it does                                                                                                        |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| [`@live-wire/core`](./packages/core)     | `defineEvents`, the typed message envelope (`seq`, `roomId`, `ts`), encode and decode with validation               |
-| [`@live-wire/server`](./packages/server) | Minimal server on [`ws`](https://github.com/websockets/ws): rooms, join and leave, sequenced fan-out, replay buffer |
-| [`@live-wire/client`](./packages/client) | Browser client with typed `on` and `emit`, sequence tracking, gap replay, automatic reconnect                       |
+| Package                                  | What it does                                                                                                                          |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| [`@live-wire/core`](./packages/core)     | `defineEvents`, the typed message envelope (`seq`, `roomId`, `ts`), encode and decode with validation                                 |
+| [`@live-wire/server`](./packages/server) | Minimal server on [`ws`](https://github.com/websockets/ws): rooms, join and leave, sequenced fan-out, replay buffer, moderation queue |
+| [`@live-wire/client`](./packages/client) | Browser client with typed `on` and `emit`, sequence tracking, gap replay, automatic reconnect                                         |
 
 ## Wire protocol
 
@@ -205,7 +238,7 @@ Every frame is a versioned JSON envelope. Server events look like this:
 ```
 
 `seq` is assigned by the server, strictly increasing per room until the server restarts or the
-room expires. The full design, including ordering, replay and back-pressure, is in
+room expires. The full design, including ordering, replay, back-pressure and moderation, is in
 [ADR 0001](./docs/design/0001-architecture.md).
 
 ## Roadmap
@@ -218,7 +251,7 @@ room expires. The full design, including ordering, replay and back-pressure, is 
 - [x] Back-pressure: high-water marks and slow-consumer policy
 - [x] Protocol hardening: version negotiation, typed errors, fuzzed codec, documented limits
 - [x] Written and tested ordering guarantees, `onJoin` and `onEmit` authorization hooks
-- [ ] Approve-before-broadcast moderation queue
+- [x] Approve-before-broadcast moderation queue
 - [ ] Load-test harness: many rooms going live at once, latency percentiles
 - [ ] Redis pub/sub adapter for multiple Node processes
 - [ ] Broker adapter (NATS or Kafka) and the scaling write-up

@@ -1,6 +1,6 @@
 # @live-wire/client
 
-Typed browser client: `join`, `emit`, `on`, sequence tracking, replay and reconnect.
+Typed browser client: `join`, `emit`, `on`, sequence tracking, replay, reconnect and moderation.
 
 ## Connection behavior
 
@@ -16,12 +16,21 @@ Typed browser client: `join`, `emit`, `on`, sequence tracking, replay and reconn
   `unsupported_version` and closes for good. Ask the user to reload the page.
 - In Node, a client that is reconnecting keeps the process alive. Call `close()` when done.
 
+## Moderation
+
+- `client.onPending(({ roomId, items }) => ...)` gives a moderator the whole queue on every
+  change. `client.approve(roomId, id)` and `client.reject(roomId, id)` decide an event.
+- `client.isModerator(roomId)` says whether the server gave this client the role.
+- The sender is not told that an event waits or was rejected. Use `events.moderated(type)` to
+  show "waiting for approval" after an emit.
+
 ## Errors
 
 `client.onError` gets `{ code, message, roomId? }`. Switch on `code`; `message` is for logs.
 
 - From the server: `not_in_room`, `too_many_rooms`, `join_forbidden`, `emit_forbidden`,
-  `unknown_event`, `invalid_payload` and the other codes in [ADR 0001](../../docs/design/0001-architecture.md#errors).
+  `queue_full`, `moderate_forbidden`, `not_pending`, `unknown_event`, `invalid_payload` and the
+  other codes in [ADR 0001](../../docs/design/0001-architecture.md#errors).
 - After `join_forbidden` or `too_many_rooms` the client is out of the room and does not ask for
   it again. This can also answer an automatic rejoin. Call `join` to try again.
 - `frame_too_large`: an emit was over the server's size limit. It is lost, and the client

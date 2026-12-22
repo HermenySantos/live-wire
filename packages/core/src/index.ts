@@ -29,6 +29,7 @@ export {
   type EventEnvelope,
   errorCodeSchema,
   eventTypeSchema,
+  type PendingEnvelope,
   PROTOCOL_VERSION,
   type RawClientMessage,
   type RawServerMessage,
