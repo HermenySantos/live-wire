@@ -39,27 +39,31 @@ Every frame is a versioned JSON object, validated with Zod on receipt.
 
 Client to server:
 
-| kind    | fields                        |
-| ------- | ----------------------------- |
-| `join`  | `v`, `roomId`, `sinceSeq?`    |
-| `leave` | `v`, `roomId`                 |
-| `emit`  | `v`, `roomId`, `type`, `data` |
+| kind    | fields                               |
+| ------- | ------------------------------------ |
+| `join`  | `v`, `roomId`, `sinceSeq?`, `epoch?` |
+| `leave` | `v`, `roomId`                        |
+| `emit`  | `v`, `roomId`, `type`, `data`        |
 
 Server to client:
 
-| kind      | fields                                             |
-| --------- | -------------------------------------------------- |
-| `event`   | `v`, `roomId`, `seq`, `ts`, `type`, `data`         |
-| `joined`  | `v`, `roomId`, `seq` (last seq issued in the room) |
-| `left`    | `v`, `roomId`                                      |
-| `skipped` | `v`, `roomId`, `fromSeq`, `toSeq` (both included)  |
-| `error`   | `v`, `code`, `message`, `roomId?`                  |
+| kind      | fields                                                       |
+| --------- | ------------------------------------------------------------ |
+| `event`   | `v`, `roomId`, `seq`, `ts`, `type`, `data`                   |
+| `joined`  | `v`, `roomId`, `seq` (last seq issued in the room), `epoch?` |
+| `left`    | `v`, `roomId`                                                |
+| `skipped` | `v`, `roomId`, `fromSeq`, `toSeq` (both included)            |
+| `error`   | `v`, `code`, `message`, `roomId?`                            |
 
 - `v` is the protocol version. A breaking change bumps it.
 - `roomId` is 1 to 128 characters from `[A-Za-z0-9_.:-]`, safe to use as a Redis key or
   broker subject without escaping.
 - `seq` is a per-room integer assigned by whichever node owns the room. It starts at 1 and
   increases by exactly 1 per event.
+- `epoch` names one run of a room's `seq` counter. It is a random string that the server picks
+  when it creates the room, so a `seq` means something only together with its epoch. Clients
+  store it and compare it, and never read anything into it. The server always sends it. It is
+  optional in the schema because it was added without bumping `v`: an older peer ignores it.
 - `ts` is server time in epoch milliseconds at sequencing. It is informational and never used
   for ordering.
 - Payloads (`data`) are validated against the event's schema on the server, and again on the
@@ -81,6 +85,15 @@ Server to client:
   restart) it sends a `replay_unavailable` error and then live events, with no partial
   replay. The client resyncs through an application-defined snapshot at least as fresh as
   `joined.seq`.
+- A room's `seq` restarts at 1 when the server restarts or the room's grace period ends, and
+  the new count can pass a returning client's `lastSeq`. So `join` also carries the `epoch`
+  that `sinceSeq` was seen under. If it is not the room's current epoch, the server answers
+  `replay_unavailable` even when `sinceSeq` fits the buffer. It does not replay the new epoch
+  from 1, because the end of the old one may have been missed too and is gone. The cost is
+  one resync per room for every client after a restart, including clients that had missed
+  nothing. A `join` with `sinceSeq` and no `epoch` is checked by range only.
+- `event` and `skipped` do not carry the epoch: a room with members is never recreated, so
+  the epoch cannot change between two `joined` frames on one connection.
 - Clients drop any event with `seq <= lastSeq` (duplicates after replay) and treat
   `seq > lastSeq + 1` as a gap that triggers replay: the client holds the event back and
   sends one `join` with `sinceSeq = lastSeq` on the same connection. The replay brings the
@@ -91,8 +104,9 @@ Server to client:
   has a start so that a real loss just before it is still noticed as a gap.
 - A client never surfaces `replay_unavailable` as a failure. It tells the application to
   resync, moves its `lastSeq` to the `joined` seq and keeps delivering live events.
-- The server reports every `join` with `sinceSeq` (events missed, outcome, oldest buffered
-  seq) through an optional hook, so the replay window can be sized from real rejoin gaps.
+- The server reports every `join` with `sinceSeq` (events missed, outcome, whether the epoch
+  changed, oldest buffered seq) through an optional hook, so the replay window can be sized
+  from real rejoin gaps.
 - Rooms keep their counter and buffer for a grace period after the last member leaves, so a
   room that empties during a network blip does not restart at 1.
 
@@ -106,7 +120,8 @@ Server to client:
 - The backoff resets only after a connection has stayed open for the maximum delay. A server
   that accepts connections and then drops them is not hit at the shortest delay forever.
 - On open, the client first sends `join` for every room the application has joined and not
-  left, with `sinceSeq = lastSeq`. Only then does it report `open`, so emits follow the joins.
+  left, with `sinceSeq = lastSeq` and the room's `epoch`. Only then does it report `open`, so
+  emits follow the joins.
 - Joins made while offline wait for the connection. Emits throw: a queue would need a bound
   and an expiry, and only the application knows whether a late event still makes sense. An
   emit sent just before a drop may or may not have arrived, because emits are not
@@ -165,7 +180,9 @@ so ordering reflects the approval order, which is what audiences actually see.
 2. **Several Node processes with Redis pub/sub.** Clients connect to any node behind a load
    balancer. Fan-out goes through a Redis channel per room. Sequencing must stay single-writer:
    either each room has an owner node (consistent hashing on `roomId`) or `seq` comes from
-   `INCR` on a Redis key. Replay buffers live in Redis (`XADD` with `MAXLEN`, or a capped list).
+   `INCR` on a Redis key. The room's epoch is stored next to that counter, so it changes
+   exactly when the counter is lost. Replay buffers live in Redis (`XADD` with `MAXLEN`, or a
+   capped list).
 3. **A broker (NATS JetStream or Kafka).** Rooms map to subjects or partitions keyed by
    `roomId`, which gives per-room ordering from the broker itself. Replay comes from broker
    retention, and nodes become stateless gateways.
@@ -184,10 +201,6 @@ application code is identical at every stage.
 
 ## Open questions
 
-- A room's `seq` restarts at 1 when the server restarts or its grace period ends. If the new
-  count passes a client's `lastSeq` before it reconnects, the server replays from the new
-  sequence and the client misses its start without a `replay_unavailable`. A room epoch id in
-  `joined` and `join` would detect this.
 - Owner-per-room versus Redis `INCR` for sequencing in stage 2. Decide in week 9 with data.
 - Should the client expose an async iterator API alongside `on`?
 - How should authorization hook into `join` and `emit`: a server callback, or signed room

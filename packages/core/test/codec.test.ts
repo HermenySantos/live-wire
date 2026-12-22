@@ -118,6 +118,35 @@ describe("join with sinceSeq", () => {
     }
   });
 
+  it("round-trips the room epoch on join and joined", () => {
+    const join = {
+      v: PROTOCOL_VERSION,
+      kind: "join",
+      roomId: "stage-1",
+      sinceSeq: 41,
+      epoch: "e1",
+    } as const;
+    const joined = {
+      v: PROTOCOL_VERSION,
+      kind: "joined",
+      roomId: "stage-1",
+      seq: 42,
+      epoch: "e1",
+    } as const;
+    expect(decodeClientMessage(events, encode(join))).toEqual({ ok: true, value: join });
+    expect(decodeServerMessage(events, encode(joined))).toEqual({ ok: true, value: joined });
+  });
+
+  it("rejects an empty or oversized epoch", () => {
+    for (const epoch of ["", "e".repeat(65)]) {
+      const frame = JSON.stringify({ v: PROTOCOL_VERSION, kind: "join", roomId: "x", epoch });
+      expect(decodeClientMessage(events, frame)).toMatchObject({
+        ok: false,
+        error: { code: "invalid_envelope" },
+      });
+    }
+  });
+
   it("decodes a replay_unavailable error", () => {
     const error = {
       v: PROTOCOL_VERSION,
