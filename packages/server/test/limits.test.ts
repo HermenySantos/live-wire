@@ -27,7 +27,7 @@ describe("limits, over real sockets", () => {
   }
 
   beforeEach(async () => {
-    server = await createLiveWireServer({ events, host: "127.0.0.1", maxPayloadBytes: 1024 });
+    server = await createLiveWireServer({ events, host: "127.0.0.1" });
   });
   afterEach(() => server.close());
 
@@ -35,11 +35,28 @@ describe("limits, over real sockets", () => {
     const good = await openRaw();
     const bad = await openRaw();
 
-    bad.socket.send(joinOfBytes("r", 1025));
+    bad.socket.send(joinOfBytes("r", 64 * 1024 + 1));
     expect(await bad.closed).toBe(1009);
 
-    good.socket.send(joinOfBytes("r", 1024));
+    good.socket.send(joinOfBytes("r", 64 * 1024));
     await expect.poll(() => good.frames).toMatchObject([{ kind: "joined", roomId: "r" }]);
     expect(server.roomSize("r")).toBe(1);
+  });
+
+  it("refuses a payload nested too deeply instead of crashing on it", async () => {
+    const { socket, frames } = await openRaw();
+    socket.send(join("r"));
+    const deep = "[".repeat(30_000) + "]".repeat(30_000);
+    socket.send(`{"v":1,"kind":"emit","roomId":"r","type":"note","data":${deep}}`);
+    socket.send(join("r"));
+
+    // The refused event has not used up a seq.
+    await expect
+      .poll(() => frames)
+      .toMatchObject([
+        { kind: "joined", seq: 0 },
+        { kind: "error", code: "invalid_payload" },
+        { kind: "joined", seq: 0 },
+      ]);
   });
 });

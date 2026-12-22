@@ -68,6 +68,8 @@ Server to client:
   for ordering.
 - Payloads (`data`) are validated against the event's schema on the server, and again on the
   client, so a compromised or buggy peer cannot inject malformed data into application code.
+- A payload may nest at most 64 arrays and objects. Parsing deeper JSON works, but encoding
+  it again overflows the stack, so a small frame of brackets could stop the server.
 
 ### Ordering and replay
 
