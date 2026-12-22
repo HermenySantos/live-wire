@@ -3,6 +3,7 @@
 Baseline for week 8 of the [roadmap](../ROADMAP.md), measured on 22 December 2026 with
 [`packages/loadtest`](../packages/loadtest). Everything up to the last section covers one server
 process. [Several processes with Redis](#several-processes-with-redis) is from week 9.
+How Redis and NATS compare is in [Memory, Redis or NATS](./choosing-an-adapter.md).
 
 ## Setup, and what it cannot show
 

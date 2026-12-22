@@ -67,7 +67,7 @@ longest outage to cover in seconds plus 10. See [the load test](../../docs/load-
 ## Several servers
 
 - `adapter` says where rooms keep their order, replay buffer and queue. The default is this process.
-  [`@live-wire/redis`](../redis) shares them between servers.
+  [`@live-wire/redis`](../redis) and [`@live-wire/nats`](../nats) share them between servers.
 - `broadcast` returns a promise of the event's seq. It resolves with 0 if the room does not exist. If
   the adapter fails, it rejects and `onAdapterError` is called, so you may leave it unawaited.
 - `Adapter` is an interface that you can implement. `test/adapter-contract.ts` tests what the server

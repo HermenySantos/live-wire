@@ -9,7 +9,7 @@ hand-written message types and no drift between the two ends of the wire.
 
 > **Status: early.** Roadmap started 14 December 2026. The core, a minimal server and a typed
 > client work today, with reconnect, replay, back-pressure, authorization hooks and moderation, on
-> one server or on several with Redis. APIs will change before 0.1.
+> one server or on several with Redis or NATS. APIs will change before 0.1.
 
 ## Why
 
@@ -200,7 +200,7 @@ were approved.
 
 ### Several servers
 
-One option lets a room have members on many server processes, with Redis in between:
+One option lets a room have members on many server processes, with Redis or NATS in between:
 
 ```ts
 import { redisAdapter } from "@live-wire/redis";
@@ -213,7 +213,9 @@ const server = await createLiveWireServer({
 ```
 
 Order, replay and moderation work as before, and a client may reconnect to any of the servers. See
-[`packages/redis`](./packages/redis) for what happens when Redis fails.
+[`packages/redis`](./packages/redis) for what happens when Redis fails. With
+[`packages/nats`](./packages/nats) a room survives that too, at a higher cost per room.
+[Memory, Redis or NATS](./docs/choosing-an-adapter.md) compares them.
 
 ### Errors, versions and limits
 
@@ -238,6 +240,7 @@ limits on frame size, rooms per connection and room ids are listed in the
 | [`@live-wire/server`](./packages/server) | Minimal server on [`ws`](https://github.com/websockets/ws): rooms, join and leave, sequenced fan-out, replay buffer, moderation queue |
 | [`@live-wire/client`](./packages/client) | Browser client with typed `on` and `emit`, sequence tracking, gap replay, automatic reconnect                                         |
 | [`@live-wire/redis`](./packages/redis)   | Adapter that shares rooms between several server processes                                                                            |
+| [`@live-wire/nats`](./packages/nats)     | The same with NATS JetStream, which keeps rooms through a restart                                                                     |
 
 ## How far it goes
 
@@ -266,7 +269,7 @@ Every frame is a versioned JSON envelope. Server events look like this:
 `seq` is assigned by the server, strictly increasing per room until the server restarts or the
 room expires. The full design, including ordering, replay, back-pressure and moderation, is in
 [ADR 0001](./docs/design/0001-architecture.md), and rooms on several servers are in
-[ADR 0002](./docs/design/0002-redis.md).
+[ADR 0002](./docs/design/0002-redis.md) for Redis and [ADR 0003](./docs/design/0003-nats.md) for NATS.
 
 ## Roadmap
 
@@ -281,7 +284,8 @@ room expires. The full design, including ordering, replay, back-pressure and mod
 - [x] Approve-before-broadcast moderation queue
 - [x] Load-test harness and [baseline numbers](./docs/load-test.md) for one Node process
 - [x] Redis pub/sub adapter for multiple Node processes
-- [ ] Broker adapter (NATS or Kafka) and the scaling write-up
+- [x] NATS JetStream adapter, and [a comparison](./docs/choosing-an-adapter.md) of memory, Redis and NATS
+- [ ] Scaling write-up
 - [ ] Published packages on npm with ESM builds
 
 Week by week plan: [ROADMAP.md](./ROADMAP.md).

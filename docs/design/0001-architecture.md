@@ -1,6 +1,7 @@
 # ADR 0001: Architecture of live-wire
 
 - **Status:** Accepted for v0. Scaling to several processes is in [ADR 0002](./0002-redis.md)
+  (Redis) and [ADR 0003](./0003-nats.md) (NATS)
 - **Date:** 2026-11
 - **Author:** Hermenegildo Santos
 
@@ -60,7 +61,7 @@ Server to client:
 
 - `v` is the protocol version. A breaking change bumps it. See "Version negotiation".
 - `roomId` is 1 to 128 characters from `[A-Za-z0-9_.:-]`. See "Limits".
-- `seq` is a per-room integer with a single writer: the server process, or Redis when several
+- `seq` is a per-room integer with a single writer: the server process, or Redis or NATS when several
   processes share a room. It starts at 1 and increases by exactly 1 per event.
 - `epoch` names one run of a room's `seq` counter. It is a random string that the server picks
   when it creates the room, so a `seq` means something only together with its epoch. Clients
@@ -206,7 +207,7 @@ replaces it, or that `ts` never goes backwards (it follows the server's clock).
 ### Ordering and replay
 
 - Each room has a single writer of `seq`. In a single process this is the in-memory
-  `MemoryAdapter`, and with several it is a script in Redis. Ordering is therefore the order in
+  `MemoryAdapter`, and with several it is a script in Redis or a stream in NATS. Ordering is therefore the order in
   which that writer accepts emits.
 - Each room keeps a bounded ring buffer of its last N encoded frames (default 1,000). Frames
   are stored already encoded so replay costs no re-serialization. The bound is a count and not
@@ -252,7 +253,7 @@ replaces it, or that `ts` never goes backwards (it follows the server's clock).
   outcome, whether the epoch changed, oldest buffered seq) through an optional hook, so the replay window can be sized
   from real rejoin gaps.
 - Rooms keep their counter and buffer for a grace period after the last member leaves, so a
-  room that empties during a network blip does not restart at 1. With Redis the room lasts a little
+  room that empties during a network blip does not restart at 1. With an adapter the room lasts a little
   longer than that, never shorter. The default of 30 seconds covers every outage of up to 20 seconds, because a client may wait 10 seconds before its next attempt.
 
 ### Reconnect
@@ -357,7 +358,7 @@ so ordering reflects the approval order, which is what audiences actually see.
 - With several servers, `submittedBy` is undefined in the record of a decision if the sender is
   connected to another server, because an HTTP request cannot travel. The `submitted` record has it,
   under the same `id`.
-- The queue lives with its room, in memory or in Redis. It survives the sender leaving, but not the
+- The queue lives with its room, in memory, in Redis or in NATS. It survives the sender leaving, but not the
   loss of that memory, nor the end of the grace period of a room that everyone has left. In the audit log
   that is a submission without a decision.
 
@@ -369,9 +370,9 @@ so ordering reflects the approval order, which is what audiences actually see.
 2. **Several Node processes with Redis pub/sub.** Clients connect to any node behind a load
    balancer. A script in Redis gives each event its `seq`, stores it and publishes it to the nodes
    that have members in the room. [ADR 0002](./0002-redis.md) has the design and its limits.
-3. **A broker (NATS JetStream or Kafka).** Rooms map to subjects or partitions keyed by
-   `roomId`, which gives per-room ordering from the broker itself. Replay comes from broker
-   retention, and nodes become stateless gateways.
+3. **A broker (NATS JetStream).** Each room is a stream, and an event's number in it is its `seq`.
+   What can be replayed is what the stream retains, on disk and on several machines if wanted. Nodes
+   still keep a copy in memory to serve joins from. [ADR 0003](./0003-nats.md) has the design.
 
 The server talks to an `Adapter` interface (open, append, submit, decide), so application code is
 identical at every stage. Assigning a `seq`, storing the event and publishing it are one method and
@@ -395,5 +396,3 @@ need it.
 - Should the server be able to remove a member between joins, for example a banned user?
 - What is the right default replay window for mobile clients on flaky networks? This needs
   `missedForMs` from `onRejoin` at real events. A load test cannot answer it.
-- NATS JetStream or Kafka for stage 3? NATS is lighter to run; Kafka is more common in larger
-  organizations.

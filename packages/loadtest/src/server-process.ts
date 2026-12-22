@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
+import { natsAdapter } from "@live-wire/nats";
 import { redisAdapter } from "@live-wire/redis";
 import {
   createLiveWireServer,
@@ -9,6 +10,7 @@ import {
   type RejoinReport,
 } from "@live-wire/server";
 import { z } from "zod";
+import { type BrokerKind, brokerKindSchema } from "./broker.ts";
 import { events, nowMs, roomName } from "./events.ts";
 import { method, serve } from "./rpc.ts";
 import { Samples } from "./stats.ts";
@@ -31,6 +33,11 @@ let server: LiveWireServer<typeof events.schemas> | undefined;
 const rejoins: RejoinReport[] = [];
 let usage = measureUsage();
 
+function adapterFor({ kind, url }: { kind: BrokerKind; url: string }) {
+  if (kind === "redis") return redisAdapter({ url });
+  return natsAdapter({ servers: url, storage: kind === "nats" ? "file" : "memory" });
+}
+
 function running(): LiveWireServer<typeof events.schemas> {
   if (!server) throw new Error("Call start first");
   return server;
@@ -44,10 +51,10 @@ const methods = {
       roomGraceMs: z.number().optional(),
       /** Connections the kernel may hold until Node accepts them. Node's default is 511. */
       backlog: z.number().optional(),
-      /** Share rooms through this Redis. Without it, they stay in this process. */
-      redisUrl: z.string().optional(),
+      /** Share rooms through this. Without it, they stay in this process. */
+      broker: z.object({ kind: brokerKindSchema, url: z.string() }).optional(),
     }),
-    async ({ highWaterMarkBytes, replayBufferSize, roomGraceMs, backlog, redisUrl }) => {
+    async ({ highWaterMarkBytes, replayBufferSize, roomGraceMs, backlog, broker }) => {
       const http = createServer();
       http.listen({ port: 0, host: HOST, ...(backlog === undefined ? {} : { backlog }) });
       await once(http, "listening");
@@ -58,7 +65,7 @@ const methods = {
         ...(highWaterMarkBytes === undefined ? {} : { highWaterMarkBytes }),
         ...(replayBufferSize === undefined ? {} : { replayBufferSize }),
         ...(roomGraceMs === undefined ? {} : { roomGraceMs }),
-        ...(redisUrl === undefined ? {} : { adapter: redisAdapter({ url: redisUrl }) }),
+        ...(broker === undefined ? {} : { adapter: adapterFor(broker) }),
         onRejoin: (report) => rejoins.push(report),
       });
       return `ws://${HOST}:${server.port}`;
