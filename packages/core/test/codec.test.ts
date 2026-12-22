@@ -29,6 +29,17 @@ describe("envelope round trip", () => {
     expect(decoded).toEqual({ ok: true, value: envelope });
   });
 
+  it("encodes and decodes a skipped range", () => {
+    const skipped = {
+      v: PROTOCOL_VERSION,
+      kind: "skipped",
+      roomId: "stage-1",
+      fromSeq: 4,
+      toSeq: 9,
+    } as const;
+    expect(decodeServerMessage(events, encode(skipped))).toEqual({ ok: true, value: skipped });
+  });
+
   it("encodes and decodes every client message kind", () => {
     const messages = [
       { v: PROTOCOL_VERSION, kind: "join", roomId: "stage-1" },

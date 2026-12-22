@@ -8,7 +8,7 @@ Zod. The server and the browser both get full type safety and runtime validation
 hand-written message types and no drift between the two ends of the wire.
 
 > **Status: early.** Roadmap started 14 December 2026. The core, a minimal server and a typed
-> client work today, with reconnect and replay. Back-pressure, moderation and horizontal
+> client work today, with reconnect, replay and back-pressure. Moderation and horizontal
 > scaling are on the [roadmap](./ROADMAP.md). APIs will change before 0.1.
 
 ## Why
@@ -120,6 +120,26 @@ client.onStatus((status) => {
 
 `emit` throws while offline instead of queueing, so a stale vote is never sent by surprise.
 
+### Slow clients
+
+One phone on bad Wi-Fi must not slow down the room or fill the server's memory. Say per event
+what should happen when a connection cannot keep up:
+
+```ts
+export const events = defineEvents(
+  { chat: chatSchema, results: resultsSchema, reaction: reactionSchema },
+  {
+    results: { delivery: "latest-wins" }, // only the newest, once the client catches up
+    reaction: { delivery: "drop" }, // skipped for that client
+    // chat is "must-deliver", the default: disconnect, then reconnect and replay
+  },
+);
+```
+
+A connection is slow once `highWaterMarkBytes` (1 MiB by default) are waiting for it. Clients
+that keep up get every event. `server.metrics()` reports queue depth, dropped and coalesced
+events, and slow disconnects.
+
 ## Packages
 
 | Package                                  | What it does                                                                                                        |
@@ -155,7 +175,7 @@ ordering, replay and back-pressure, is in
 - [x] Typed browser client with `on` and `emit`
 - [x] Replay from a bounded per-room buffer using `sinceSeq`
 - [x] Reconnect with jittered backoff and automatic re-join
-- [ ] Back-pressure: high-water marks and slow-consumer policy
+- [x] Back-pressure: high-water marks and slow-consumer policy
 - [ ] Approve-before-broadcast moderation queue
 - [ ] Load-test harness: many rooms going live at once, latency percentiles
 - [ ] Redis pub/sub adapter for multiple Node processes
