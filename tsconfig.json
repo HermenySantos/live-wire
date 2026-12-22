@@ -5,5 +5,11 @@
     "types": ["node"],
     "allowImportingTsExtensions": true
   },
-  "include": ["packages/*/src", "packages/*/test", "examples/*/src", "vitest.config.ts"]
+  "include": [
+    "packages/*/src",
+    "packages/*/test",
+    "examples/*/src",
+    "scripts/*.ts",
+    "vitest.config.ts"
+  ]
 }

@@ -24,13 +24,16 @@ several servers is in `docs/design/0002-redis.md` and `docs/design/0003-nats.md`
 - `examples/live-poll`: runnable end-to-end example.
 - `examples/replay`: a client drops, misses events and rejoins with `sinceSeq`.
 
-Packages export TypeScript sources directly (`exports: ./src/index.ts`). A build step for
-publishing is planned for week 11.
+Packages export TypeScript sources directly (`exports: ./src/index.ts`), so nothing has to be built
+to develop. What goes to npm is built with `tsc` and uses `publishConfig.exports`. See
+`docs/releasing.md`. Publishing is a manual step for the maintainer.
 
 ## Commands
 
 - `pnpm check`: typecheck, lint, test. Run it before saying a change is done.
 - `pnpm test` / `pnpm test:watch`: Vitest.
+- `pnpm test:packages`: build and pack the packages, then install and run them in a project outside
+  this repository. Run it after changing a `package.json`, `exports` or the build.
 - `pnpm format`: Biome format and safe lint fixes.
 - `pnpm example:poll`: run the poll example.
 - `pnpm example:replay`: run the replay demo.
