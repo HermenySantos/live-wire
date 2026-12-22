@@ -2,6 +2,7 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
+    "jsx": "react-jsx",
     "types": ["node"],
     "allowImportingTsExtensions": true
   },
@@ -9,6 +10,7 @@
     "packages/*/src",
     "packages/*/test",
     "examples/*/src",
+    "examples/*/test",
     "scripts/*.ts",
     "vitest.config.ts"
   ]

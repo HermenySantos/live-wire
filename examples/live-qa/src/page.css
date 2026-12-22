@@ -1,0 +1,90 @@
+:root {
+  color-scheme: light dark;
+  --line: light-dark(#d8dce2, #3a3f47);
+  --muted: light-dark(#5b6370, #a2abb8);
+  --accent: light-dark(#0b5fcc, #7db4ff);
+  --on-accent: light-dark(#fff, #0b1a2e);
+  --panel: light-dark(#f3f6fb, #1c222b);
+  font:
+    16px / 1.5 system-ui,
+    sans-serif;
+}
+main {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 1.5rem 1rem;
+}
+h1 {
+  margin: 0 0 1rem;
+  font-size: 1.75rem;
+}
+h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1.1rem;
+}
+label {
+  display: block;
+  margin-bottom: 0.25rem;
+}
+.row {
+  display: flex;
+  gap: 0.5rem;
+}
+input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+}
+button {
+  padding: 0.5rem 0.9rem;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  cursor: pointer;
+}
+button.quiet {
+  background: none;
+  color: var(--accent);
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--line);
+}
+li span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.answered span,
+.note,
+small {
+  color: var(--muted);
+}
+.note {
+  min-height: 1.5rem;
+  margin: 0.25rem 0 1rem;
+}
+.notice,
+.queue {
+  margin: 0 0 1.5rem;
+  padding: 0.75rem 1rem;
+  border-radius: 8px;
+  background: var(--panel);
+}
