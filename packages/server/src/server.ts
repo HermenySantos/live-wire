@@ -13,6 +13,21 @@ import {
 import { type WebSocket, WebSocketServer } from "ws";
 import { RoomRegistry } from "./rooms.ts";
 
+/** What happened on one `join` with `sinceSeq`. Reported through `onRejoin`. */
+export interface RejoinReport {
+  readonly roomId: string;
+  readonly sinceSeq: number;
+  /** The room's seq when the join was accepted. */
+  readonly roomSeq: number;
+  /** Events the client missed: `roomSeq - sinceSeq`. Negative when `sinceSeq` is ahead. */
+  readonly missed: number;
+  readonly outcome: "replayed" | "unavailable";
+  /** Frames sent in the replay. 0 when the client was caught up or replay was unavailable. */
+  readonly replayed: number;
+  /** Oldest seq still in the room's replay buffer, or undefined when it is empty. */
+  readonly oldestSeq: number | undefined;
+}
+
 export interface LiveWireServerOptions<E extends EventMap> {
   /** The shared event registry created with `defineEvents`. */
   readonly events: EventRegistry<E>;
@@ -30,6 +45,12 @@ export interface LiveWireServerOptions<E extends EventMap> {
   readonly replayBufferSize?: number;
   /** How long an emptied room keeps its seq and replay buffer, in ms. Defaults to 30 seconds. */
   readonly roomGraceMs?: number;
+  /**
+   * Called on every `join` that carries `sinceSeq`, after the replay or the error is sent.
+   * Use it to log rejoin gaps and size `replayBufferSize` from real numbers. It runs inside
+   * the socket's message handler, so keep it cheap and do not throw.
+   */
+  readonly onRejoin?: (report: RejoinReport) => void;
   /** Clock used for envelope timestamps. Injectable for tests. */
   readonly now?: () => number;
 }
@@ -164,9 +185,20 @@ export async function createLiveWireServer<E extends EventMap>(
               message: `Events after seq ${message.sinceSeq} cannot be replayed; resync from a snapshot`,
               roomId: room.id,
             });
-            return;
+          } else {
+            for (const frame of missed) sendFrame(socket, frame);
           }
-          for (const frame of missed) sendFrame(socket, frame);
+          // TODO(load-test, week 8): also report the gap in time (now minus the ts of the
+          // last frame the client saw) once the time bound on the buffer is decided.
+          options.onRejoin?.({
+            roomId: room.id,
+            sinceSeq: message.sinceSeq,
+            roomSeq: room.seq,
+            missed: room.seq - message.sinceSeq,
+            outcome: missed === undefined ? "unavailable" : "replayed",
+            replayed: missed?.length ?? 0,
+            oldestSeq: room.replay.oldestSeq,
+          });
           return;
         }
         case "leave": {
