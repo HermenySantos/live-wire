@@ -1,14 +1,15 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { cluster } from "../../server/test/cluster.ts";
+import { redisAdapter } from "../src/index.ts";
 import { RedisProcess, skipRedis } from "./redis-process.ts";
-import { cluster } from "./servers.ts";
 
 const numbers = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => `${from + i}:${from + i}`);
 
 describe.skipIf(skipRedis)("when Redis fails", { timeout: 30_000 }, () => {
   let redis: RedisProcess;
-  const { start, connect, join, stop, errors } = cluster(() => redis.url);
+  const { start, connect, join, stop, errors } = cluster(() => redisAdapter({ url: redis.url }));
 
   beforeEach(async () => {
     redis = await RedisProcess.start();
