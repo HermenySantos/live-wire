@@ -115,7 +115,7 @@ describe("authorization hooks", () => {
     send({ kind: "join", roomId: "r" });
     send({ kind: "emit", roomId: "r", type: "chat", data: {} });
     await expect.poll(() => frames.length).toBe(3);
-    expect(server.broadcast("r", "chat", { text: "from the server" })).toBe(1);
+    expect(await server.broadcast("r", "chat", { text: "from the server" })).toBe(1);
     await expect.poll(() => frames.length).toBe(4);
     expect(asked).toBe(0);
   });
@@ -198,6 +198,8 @@ describe("authorization hooks", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     verdict.open(true);
     await expect.poll(() => server.metrics().connections).toBe(0);
+    // Long enough for the join to go through, and for the close waiting behind it.
+    await new Promise((resolve) => setTimeout(resolve, 50));
     expect(server.roomSize("r")).toBe(0);
   });
 
