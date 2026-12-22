@@ -1,4 +1,4 @@
-export type { EmitAttempt, HookVerdict, JoinAttempt } from "./hooks.ts";
+export type { EmitAttempt, HookVerdict, JoinAttempt, JoinVerdict } from "./hooks.ts";
 export { type Room, RoomRegistry } from "./rooms.ts";
 export {
   createLiveWireServer,

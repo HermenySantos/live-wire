@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { ModerationQueue } from "./moderation-queue.ts";
 import { ReplayBuffer } from "./replay-buffer.ts";
 
 /**
@@ -12,10 +13,14 @@ export interface Room<C> {
   /** Random per room object, so seqs from before a restart or expiry are recognized. */
   readonly epoch: string;
   readonly members: Set<C>;
+  /** The members that may see and decide what is in `queue`. */
+  readonly moderators: Set<C>;
   /** Last sequence number issued in this room. 0 means nothing has been sent yet. */
   seq: number;
   /** The room's last encoded event frames, for replay on rejoin. */
   readonly replay: ReplayBuffer;
+  /** Events that wait for a moderator. Goes away with the room, like the replay buffer. */
+  readonly queue: ModerationQueue;
 }
 
 export interface RoomRegistryOptions {
@@ -23,6 +28,8 @@ export interface RoomRegistryOptions {
   readonly replayBufferSize: number;
   /** How long an emptied room keeps its seq and replay buffer, in milliseconds. */
   readonly graceMs: number;
+  /** Events that may wait for a moderator in each room. */
+  readonly maxPendingPerRoom: number;
 }
 
 export class RoomRegistry<C> {
@@ -39,7 +46,8 @@ export class RoomRegistry<C> {
     return this.#rooms.get(roomId);
   }
 
-  join(roomId: string, client: C): Room<C> {
+  /** Joining again sets the role again, so a moderator can be made an ordinary member. */
+  join(roomId: string, client: C, role: "member" | "moderator" = "member"): Room<C> {
     const timer = this.#expiring.get(roomId);
     if (timer) {
       clearTimeout(timer);
@@ -47,11 +55,20 @@ export class RoomRegistry<C> {
     }
     let room = this.#rooms.get(roomId);
     if (!room) {
-      const replay = new ReplayBuffer(this.#options.replayBufferSize);
-      room = { id: roomId, epoch: randomUUID(), members: new Set(), seq: 0, replay };
+      room = {
+        id: roomId,
+        epoch: randomUUID(),
+        members: new Set(),
+        moderators: new Set(),
+        seq: 0,
+        replay: new ReplayBuffer(this.#options.replayBufferSize),
+        queue: new ModerationQueue(roomId, this.#options.maxPendingPerRoom),
+      };
       this.#rooms.set(roomId, room);
     }
     room.members.add(client);
+    if (role === "moderator") room.moderators.add(client);
+    else room.moderators.delete(client);
     return room;
   }
 
@@ -63,6 +80,7 @@ export class RoomRegistry<C> {
     const room = this.#rooms.get(roomId);
     if (!room) return false;
     const removed = room.members.delete(client);
+    room.moderators.delete(client);
     if (room.members.size === 0 && !this.#expiring.has(roomId)) {
       const timer = setTimeout(() => {
         this.#expiring.delete(roomId);
