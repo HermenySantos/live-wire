@@ -17,6 +17,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "build": "pnpm --filter './packages/*' build",
+    "test:packages": "tsx scripts/test-packages.ts",
     "example:poll": "pnpm --filter @live-wire/example-live-poll start",
     "example:replay": "pnpm --filter @live-wire/example-replay start",
     "loadtest": "pnpm --filter @live-wire/loadtest start"
@@ -25,7 +27,9 @@
     "@biomejs/biome": "2.6.4",
     "@types/node": "^22.0.0",
     "fast-check": "^4.11.1",
+    "tsx": "^4.20.0",
     "typescript": "~5.9.3",
-    "vitest": "^4.1.12"
+    "vitest": "^4.1.12",
+    "zod": "^4.1.0"
   }
 }
