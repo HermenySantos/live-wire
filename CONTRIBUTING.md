@@ -13,6 +13,8 @@ pnpm check   # typecheck + lint + test, the same as CI
 
 The tests of `packages/redis` need `redis-server` (`brew install redis` or
 `apt install redis-server`). They start their own, and are skipped if it is not installed.
+The same goes for `packages/nats` and `nats-server` (`brew install nats-server` or a
+[release](https://github.com/nats-io/nats-server/releases), 2.11 or later).
 
 ## Guidelines
 
