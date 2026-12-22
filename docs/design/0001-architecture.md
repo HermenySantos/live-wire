@@ -1,6 +1,6 @@
 # ADR 0001: Architecture of live-wire
 
-- **Status:** Accepted for v0, revisited at week 9 (horizontal scaling)
+- **Status:** Accepted for v0. Scaling to several processes is in [ADR 0002](./0002-redis.md)
 - **Date:** 2026-11
 - **Author:** Hermenegildo Santos
 
@@ -60,8 +60,8 @@ Server to client:
 
 - `v` is the protocol version. A breaking change bumps it. See "Version negotiation".
 - `roomId` is 1 to 128 characters from `[A-Za-z0-9_.:-]`. See "Limits".
-- `seq` is a per-room integer assigned by whichever node owns the room. It starts at 1 and
-  increases by exactly 1 per event.
+- `seq` is a per-room integer with a single writer: the server process, or Redis when several
+  processes share a room. It starts at 1 and increases by exactly 1 per event.
 - `epoch` names one run of a room's `seq` counter. It is a random string that the server picks
   when it creates the room, so a `seq` means something only together with its epoch. Clients
   store it and compare it, and never read anything into it. The server always sends it. It is
@@ -205,8 +205,9 @@ replaces it, or that `ts` never goes backwards (it follows the server's clock).
 
 ### Ordering and replay
 
-- The room owner is the only writer of `seq` for that room. In a single process this is the
-  in-memory `RoomRegistry`. Ordering is therefore the order in which the owner accepts emits.
+- Each room has a single writer of `seq`. In a single process this is the in-memory
+  `MemoryAdapter`, and with several it is a script in Redis. Ordering is therefore the order in
+  which that writer accepts emits.
 - Each room keeps a bounded ring buffer of its last N encoded frames (default 1,000). Frames
   are stored already encoded so replay costs no re-serialization. The bound is a count and not
   a time. A limit of 60 seconds was planned too, and the [load test](../load-test.md) spoke
@@ -251,8 +252,8 @@ replaces it, or that `ts` never goes backwards (it follows the server's clock).
   outcome, whether the epoch changed, oldest buffered seq) through an optional hook, so the replay window can be sized
   from real rejoin gaps.
 - Rooms keep their counter and buffer for a grace period after the last member leaves, so a
-  room that empties during a network blip does not restart at 1. The default of 30 seconds covers
-  every outage of up to 20 seconds, because a client may wait 10 seconds before its next attempt.
+  room that empties during a network blip does not restart at 1. With Redis the room lasts a little
+  longer than that, never shorter. The default of 30 seconds covers every outage of up to 20 seconds, because a client may wait 10 seconds before its next attempt.
 
 ### Reconnect
 
@@ -353,8 +354,11 @@ so ordering reflects the approval order, which is what audiences actually see.
   wants. Keeping a log in live-wire would make it a database, which is a non-goal. Nothing
   waits for the callback, so a slow or failing log cannot hold up a live event. The cost is
   that a decision can take effect without its record; the failure goes to `onHookError`.
-- The queue lives in memory with its room. It survives the sender leaving, but not a server
-  restart, nor the end of the grace period of a room that everyone has left. In the audit log
+- With several servers, `submittedBy` is undefined in the record of a decision if the sender is
+  connected to another server, because an HTTP request cannot travel. The `submitted` record has it,
+  under the same `id`.
+- The queue lives with its room, in memory or in Redis. It survives the sender leaving, but not the
+  loss of that memory, nor the end of the grace period of a room that everyone has left. In the audit log
   that is a submission without a decision.
 
 ### Scaling path
@@ -363,17 +367,17 @@ so ordering reflects the approval order, which is what audiences actually see.
    [load test](../load-test.md) one process let in about 4,000 clients per second, held 10,000 at
    12 KiB each and made 32,000 to 40,000 deliveries (one event to one client) per second.
 2. **Several Node processes with Redis pub/sub.** Clients connect to any node behind a load
-   balancer. Fan-out goes through a Redis channel per room. Sequencing must stay single-writer:
-   either each room has an owner node (consistent hashing on `roomId`) or `seq` comes from
-   `INCR` on a Redis key. The room's epoch is stored next to that counter, so it changes
-   exactly when the counter is lost. Replay buffers live in Redis (`XADD` with `MAXLEN`, or a
-   capped list).
+   balancer. A script in Redis gives each event its `seq`, stores it and publishes it to the nodes
+   that have members in the room. [ADR 0002](./0002-redis.md) has the design and its limits.
 3. **A broker (NATS JetStream or Kafka).** Rooms map to subjects or partitions keyed by
    `roomId`, which gives per-room ordering from the broker itself. Replay comes from broker
    retention, and nodes become stateless gateways.
 
-The server talks to an `Adapter` interface (publish, subscribe, next seq, read range) so
-application code is identical at every stage.
+The server talks to an `Adapter` interface (open, append, submit, decide), so application code is
+identical at every stage. Assigning a `seq`, storing the event and publishing it are one method and
+not three, because an adapter that did them one after the other could not promise an order.
+`broadcast` returns a promise at every stage for the same reason, although one process does not
+need it.
 
 ## Consequences
 
@@ -382,12 +386,11 @@ application code is identical at every stage.
   binary format can be added.
 - Validating on both ends costs CPU per frame. This is deliberate. The cost of validating what
   clients emit is not measured yet, and trusted server-to-server paths may skip re-validation.
-- Single-writer sequencing caps throughput per room at what one owner can sequence. Live
+- Single-writer sequencing caps throughput per room at what one writer can sequence. Live
   events have many rooms rather than one giant room, so this is the right trade.
 
 ## Open questions
 
-- Owner-per-room versus Redis `INCR` for sequencing in stage 2. Decide in week 9 with data.
 - Should the client expose an async iterator API alongside `on`?
 - Should the server be able to remove a member between joins, for example a banned user?
 - What is the right default replay window for mobile clients on flaky networks? This needs

@@ -3,7 +3,7 @@ import type { AcceptedEvent, RoomListener, RoomView, Submission } from "./adapte
 import { ModerationQueue, type PendingItem } from "./moderation-queue.ts";
 import { ReplayBuffer } from "./replay-buffer.ts";
 
-/** A `RoomView` that an adapter can change. Every change is passed on to the listener. */
+/** A `RoomView` that an adapter can change. Each single change is passed on to the listener. */
 export class RoomState implements RoomView {
   readonly id: string;
   readonly #replayBufferSize: number;
@@ -57,7 +57,10 @@ export class RoomState implements RoomView {
     return item;
   }
 
-  /** Start over from a snapshot. `events` are the newest ones, and end with the one at `seq`. */
+  /**
+   * Start over from a snapshot. `events` are the newest ones, and end with the one at `seq`. The
+   * listener is not told: call `onReset` yourself, unless the room is only being opened.
+   */
   reset(
     epoch: string,
     seq: number,
@@ -69,7 +72,6 @@ export class RoomState implements RoomView {
     this.#queue = new ModerationQueue(this.id);
     for (const event of events) this.#store(event);
     for (const { submission, position } of pending) this.#queue.add(submission, position);
-    this.#listener.onReset();
   }
 
   #store({ type, data, ts }: AcceptedEvent) {

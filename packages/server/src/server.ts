@@ -248,11 +248,15 @@ export async function createLiveWireServer<E extends EventMap>(
     throw new TypeError(`"${moderated[0]}" is moderated, so onJoin has to name the moderators`);
   }
 
+  /** Set by `close`, after which failures of the adapter are expected. */
+  let closing = false;
   const adapter = await createAdapter({
     replayBufferSize,
     roomGraceMs,
     maxPendingPerRoom,
-    onError: onAdapterError,
+    onError: (error) => {
+      if (!closing) onAdapterError(error);
+    },
   });
   const rooms = new RoomRegistry<Connection>(adapter, (roomId, { members, moderators }) => ({
     onEvent({ seq, type, frame }) {
@@ -276,8 +280,6 @@ export async function createLiveWireServer<E extends EventMap>(
       }
     },
   }));
-  /** Set by `close`, after which failures of the adapter are expected. */
-  let closing = false;
   const connections = new Set<Connection>();
   const counters: DeliveryCounters = { dropped: 0, coalesced: 0, slowDisconnects: 0 };
 
