@@ -145,6 +145,21 @@ A connection is slow once `highWaterMarkBytes` (1 MiB by default) are waiting fo
 that keep up get every event. `server.metrics()` reports queue depth, dropped and coalesced
 events, and slow disconnects.
 
+### Errors, versions and limits
+
+Refusals arrive as typed codes, so the app can react instead of parsing strings:
+
+```ts
+client.onError(({ code, roomId }) => {
+  if (code === "too_many_rooms") showRoomLimit(roomId);
+  if (code === "unsupported_version") askToReload(); // the page is older than the server
+});
+```
+
+Client and server agree on a protocol version while connecting, with no extra round trip. The
+limits on frame size, rooms per connection and room ids are listed in the
+[server README](./packages/server#limits).
+
 ## Packages
 
 | Package                                  | What it does                                                                                                        |
@@ -181,6 +196,7 @@ room expires. The full design, including ordering, replay and back-pressure, is 
 - [x] Replay from a bounded per-room buffer using `sinceSeq`
 - [x] Reconnect with jittered backoff and automatic re-join
 - [x] Back-pressure: high-water marks and slow-consumer policy
+- [x] Protocol hardening: version negotiation, typed errors, fuzzed codec, documented limits
 - [ ] Approve-before-broadcast moderation queue
 - [ ] Load-test harness: many rooms going live at once, latency percentiles
 - [ ] Redis pub/sub adapter for multiple Node processes

@@ -44,6 +44,32 @@ describe("limits, over real sockets", () => {
     expect(server.roomSize("r")).toBe(1);
   });
 
+  it("holds a connection to its room limit, counting only the rooms it is in", async () => {
+    const small = await createLiveWireServer({
+      events,
+      host: "127.0.0.1",
+      maxRoomsPerConnection: 2,
+    });
+    const client = createLiveWireClient({ url: `ws://127.0.0.1:${small.port}`, events, WebSocket });
+    await client.join("a");
+    await client.join("b");
+    await expect(client.join("c")).rejects.toThrow(/at most 2 rooms/);
+    await client.join("a"); // Already in it, so it takes no extra place.
+    client.leave("a");
+    await client.join("c");
+    client.close();
+    await small.close();
+  });
+
+  it.each(["maxPayloadBytes", "maxRoomsPerConnection", "highWaterMarkBytes"])(
+    "refuses a %s that would switch the limit off",
+    async (name) => {
+      for (const value of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+        await expect(createLiveWireServer({ events, [name]: value })).rejects.toThrow(RangeError);
+      }
+    },
+  );
+
   it("tells the app its emit was too large, then reconnects", async () => {
     const client = createLiveWireClient({
       url: `ws://127.0.0.1:${server.port}`,
