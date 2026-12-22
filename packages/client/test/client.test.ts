@@ -51,6 +51,44 @@ describe("client", () => {
     expect(errors).toEqual(["decode_failed"]);
   });
 
+  it("steps over an event it cannot decode instead of asking for it again", async () => {
+    const { client, socket } = setup();
+    await client.ready;
+    const seen: number[] = [];
+    const errors: unknown[] = [];
+    client.on("ping", (data) => seen.push(data.n));
+    client.onError(({ code, reason, roomId }) => errors.push({ code, reason, roomId }));
+
+    socket.receive(event(1, 10));
+    socket.receive({ ...event(2, 20), type: "newer" });
+    socket.receive({ ...event(2, 20), type: "newer" });
+    socket.receive({ ...event(3, 30), data: {} });
+    socket.receive(event(4, 40));
+
+    expect(seen).toEqual([10, 40]);
+    expect(errors).toEqual([
+      { code: "decode_failed", reason: "unknown_event", roomId: "r" },
+      { code: "decode_failed", reason: "invalid_payload", roomId: "r" },
+    ]);
+    expect(socket.sent).toEqual([]);
+  });
+
+  it("still notices a loss just before an event it cannot decode", async () => {
+    const { client, socket } = setup();
+    await client.ready;
+    const errors: string[] = [];
+    client.onError((error) => errors.push(error.code));
+
+    socket.receive(event(1, 10));
+    socket.receive({ ...event(3, 30), type: "newer" });
+
+    expect(client.lastSeq("r")).toBe(1);
+    expect(errors).toEqual([]);
+    expect(socket.sent.map((frame) => JSON.parse(frame))).toMatchObject([
+      { kind: "join", sinceSeq: 1 },
+    ]);
+  });
+
   it("validates emits locally before sending", async () => {
     const { client, socket } = setup();
     await client.ready;

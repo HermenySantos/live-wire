@@ -104,6 +104,10 @@ Server to client:
   Back-pressure). The client moves `lastSeq` to `toSeq`. Without it, every dropped event
   would look like a gap and be replayed to the client that was too slow for it. The range
   has a start so that a real loss just before it is still noticed as a gap.
+- An event the client cannot decode, because its type is unknown or its payload is invalid,
+  still has a valid envelope. The client reports the error and moves `lastSeq` past it.
+  Otherwise the event would look like a gap, and its replay would fail in the same way without
+  end. This is what lets a server add an event type while older clients are connected.
 - A client never surfaces `replay_unavailable` as a failure. It tells the application to
   resync, moves its `lastSeq` to the `joined` seq and keeps delivering live events.
 - The server reports every `join` with `sinceSeq` (events missed, outcome, whether the epoch

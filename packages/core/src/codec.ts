@@ -16,6 +16,10 @@ export interface DecodeError {
     "invalid_json" | "invalid_envelope" | "unknown_event" | "invalid_payload"
   >;
   readonly message: string;
+  /** Set when the envelope was valid and only the event in it was refused. */
+  readonly roomId?: string;
+  /** The refused event's place in the room, on frames from the server. */
+  readonly seq?: number;
 }
 
 export type DecodeResult<T> =
@@ -51,16 +55,27 @@ function decodeWith<S extends z.ZodType, E extends EventMap, T>(
     };
   }
 
-  const message = envelope.data as { kind: string; type?: string; data?: unknown };
+  const message = envelope.data as {
+    kind: string;
+    type?: string;
+    data?: unknown;
+    roomId?: string;
+    seq?: number;
+  };
   if (message.kind === "emit" || message.kind === "event") {
-    const type = message.type ?? "";
-    if (!registry.has(type)) {
-      return { ok: false, error: { code: "unknown_event", message: `Unknown event "${type}"` } };
-    }
+    const { type = "", roomId, seq } = message;
+    const refuse = (code: DecodeError["code"], reason: string): DecodeResult<T> => ({
+      ok: false,
+      error: {
+        code,
+        message: reason,
+        ...(roomId === undefined ? {} : { roomId }),
+        ...(seq === undefined ? {} : { seq }),
+      },
+    });
+    if (!registry.has(type)) return refuse("unknown_event", `Unknown event "${type}"`);
     const payload = registry.parse(type, message.data);
-    if (!payload.ok) {
-      return { ok: false, error: { code: "invalid_payload", message: payload.message } };
-    }
+    if (!payload.ok) return refuse("invalid_payload", payload.message);
     return { ok: true, value: { ...message, data: payload.data } as T };
   }
 
