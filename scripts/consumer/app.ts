@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createLiveWireClient } from "@live-wire/client";
 import { defineEvents } from "@live-wire/core";
 import { natsAdapter } from "@live-wire/nats";
+import { useLiveEvent } from "@live-wire/react";
 import { redisAdapter } from "@live-wire/redis";
 import { createLiveWireServer } from "@live-wire/server";
 import { WebSocket } from "ws";
@@ -27,6 +28,11 @@ await client.join("poll:1");
 assert.throws(() => client.emit("poll:1", "vote", { option: "both" }), TypeError);
 client.emit("poll:1", "vote", { option: "tabs" });
 assert.equal(await received, "tabs");
+
+// Hooks only run inside a component, so this checks the types and that the package loads.
+export function useVotes(onVote: (option: "tabs" | "spaces") => void): void {
+  useLiveEvent(client, "poll:1", "vote", ({ option }) => onVote(option));
+}
 
 // Only loaded and created: they connect when a server starts with them.
 assert.equal(typeof redisAdapter({ url: "redis://localhost:6379" }), "function");
