@@ -81,7 +81,13 @@ Server to client:
   replay. The client resyncs through an application-defined snapshot at least as fresh as
   `joined.seq`.
 - Clients drop any event with `seq <= lastSeq` (duplicates after replay) and treat
-  `seq > lastSeq + 1` as a gap that triggers replay.
+  `seq > lastSeq + 1` as a gap that triggers replay: the client holds the event back and
+  sends one `join` with `sinceSeq = lastSeq` on the same connection. The replay brings the
+  missing events and the held-back ones again, in order.
+- A client never surfaces `replay_unavailable` as a failure. It tells the application to
+  resync, moves its `lastSeq` to the `joined` seq and keeps delivering live events.
+- The server reports every `join` with `sinceSeq` (events missed, outcome, oldest buffered
+  seq) through an optional hook, so the replay window can be sized from real rejoin gaps.
 - Rooms keep their counter and buffer for a grace period after the last member leaves, so a
   room that empties during a network blip does not restart at 1.
 

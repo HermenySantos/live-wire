@@ -8,8 +8,8 @@ Zod. The server and the browser both get full type safety and runtime validation
 hand-written message types and no drift between the two ends of the wire.
 
 > **Status: early.** Roadmap started 14 December 2026. The core, a minimal server and a typed
-> client work today. Replay, back-pressure, moderation and horizontal scaling are on the
-> [roadmap](./ROADMAP.md). APIs will change before 0.1.
+> client work today, with replay on rejoin. Reconnect, back-pressure, moderation and horizontal
+> scaling are on the [roadmap](./ROADMAP.md). APIs will change before 0.1.
 
 ## Why
 
@@ -38,6 +38,7 @@ cd live-wire
 pnpm install
 pnpm check            # typecheck, lint, test
 pnpm example:poll     # 25 simulated voters on a live poll
+pnpm example:replay   # a client drops, misses events and catches up
 ```
 
 ## Example
@@ -87,13 +88,31 @@ client.emit("poll:1", "vote", { option: "tabs" });
 
 See [`examples/live-poll`](./examples/live-poll) for a runnable version.
 
+### Catching up after a drop
+
+The server keeps each room's last events (1,000 by default). A client that rejoins sends the
+last `seq` it saw and gets what it missed, in order, before live events resume. If the gap is
+too old, it is told to resync instead of getting a partial replay:
+
+```ts
+await client.join("poll:1", { sinceSeq: savedSeq }); // replays everything after savedSeq
+
+client.onResync(({ roomId, seq }) => {
+  // Too much was missed: reload the room's state from your own snapshot (at least as
+  // fresh as seq). Live events after seq keep arriving.
+});
+```
+
+A client that sees a gap in `seq` on a live connection rejoins on its own, and duplicates
+are dropped. See [`examples/replay`](./examples/replay).
+
 ## Packages
 
-| Package                                  | What it does                                                                                          |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| [`@live-wire/core`](./packages/core)     | `defineEvents`, the typed message envelope (`seq`, `roomId`, `ts`), encode and decode with validation |
-| [`@live-wire/server`](./packages/server) | Minimal server on [`ws`](https://github.com/websockets/ws): rooms, join and leave, sequenced fan-out  |
-| [`@live-wire/client`](./packages/client) | Browser client with typed `on` and `emit`, sequence tracking, duplicate dropping                      |
+| Package                                  | What it does                                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| [`@live-wire/core`](./packages/core)     | `defineEvents`, the typed message envelope (`seq`, `roomId`, `ts`), encode and decode with validation               |
+| [`@live-wire/server`](./packages/server) | Minimal server on [`ws`](https://github.com/websockets/ws): rooms, join and leave, sequenced fan-out, replay buffer |
+| [`@live-wire/client`](./packages/client) | Browser client with typed `on` and `emit`, sequence tracking, duplicate dropping, gap replay                        |
 
 ## Wire protocol
 
@@ -120,7 +139,7 @@ ordering, replay and back-pressure, is in
 - [x] Shared Zod schema with `defineEvents`, typed envelope, validated codec
 - [x] Rooms with join and leave, per-room sequence numbers, fan-out
 - [x] Typed browser client with `on` and `emit`
-- [ ] Replay from a bounded per-room buffer using `sinceSeq`
+- [x] Replay from a bounded per-room buffer using `sinceSeq`
 - [ ] Reconnect with jittered backoff and automatic re-join
 - [ ] Back-pressure: high-water marks and slow-consumer policy
 - [ ] Approve-before-broadcast moderation queue
