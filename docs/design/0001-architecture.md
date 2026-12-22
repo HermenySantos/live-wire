@@ -165,6 +165,30 @@ is for logs, and is kept short however bad the input was.
   Peers ignore a field they do not know, and report a frame they do not know and carry on.
   Removing or changing the meaning of anything does bump it.
 
+### Ordering guarantees
+
+1. **One order per room.** Every member sees a room's events in `seq` order. A member may miss
+   events (see Back-pressure and `replay_unavailable`), but never sees two in a different order
+   from anyone else.
+2. **A connection's own order is kept.** Its frames are handled one at a time, in the order
+   they arrived, even when a hook is async. Two emits keep their order, an emit sent right
+   after a `join` is checked after that join, and frames sent before a disconnect still count.
+3. **Between connections, acceptance decides.** An emit gets its `seq` when `onEmit` has allowed
+   it, not when it was sent or received. An emit with a quick check can overtake one with a slow
+   check. `server.broadcast` is accepted at once and can overtake too.
+4. **A refused emit leaves no trace.** It gets no `seq`, so there is no hole to replay.
+
+Not guaranteed: any order between rooms, any order between an old connection and the one that
+replaces it, or that `ts` never goes backwards (it follows the server's clock).
+
+- Handling one frame at a time means a slow hook for one room also delays the same connection's
+  other rooms. Per-room queues would avoid that, but a join counts against a limit over all
+  rooms, and "in the order you sent them" is easier to rely on. Other connections never wait.
+- While a hook is pending, the server stops reading from that connection. A client that keeps
+  sending fills its own buffers, and the server holds only the frames it had already read.
+- A hook that never settles blocks its own connection for good, so hooks need their own
+  timeouts.
+
 ### Ordering and replay
 
 - The room owner is the only writer of `seq` for that room. In a single process this is the
