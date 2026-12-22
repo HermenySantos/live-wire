@@ -21,6 +21,7 @@ The same goes for `packages/nats` and `nats-server` (`brew install nats-server` 
 - Open an issue before a large change so we can agree on the approach.
 - Every behavior change comes with a test. Integration tests that open real sockets live in
   `packages/server/test`.
+- Add what users of the packages will notice to `CHANGELOG.md`.
 - Wire protocol changes need an update to `docs/design/0001-architecture.md` (or a new ADR).
 - Keep commits focused, and use clear present-tense messages (`server: add replay buffer`).
 - Run `pnpm format` before pushing.

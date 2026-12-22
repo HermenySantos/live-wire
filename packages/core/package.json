@@ -1,6 +1,6 @@
 {
   "name": "@live-wire/core",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Schema helpers, message envelope and codec shared by the live-wire server and client.",
   "keywords": [
     "websocket",
