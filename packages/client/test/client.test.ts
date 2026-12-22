@@ -139,3 +139,54 @@ describe("client replay", () => {
     expect(socket.sent).toHaveLength(1);
   });
 });
+
+describe("events the server skipped on purpose", () => {
+  const skipped = (fromSeq: number, toSeq: number) => ({
+    v: 1,
+    kind: "skipped",
+    roomId: "r",
+    fromSeq,
+    toSeq,
+  });
+
+  async function setupRoom() {
+    const { client, socket } = setup();
+    await client.ready;
+    const seen: number[] = [];
+    client.on("ping", (data) => seen.push(data.n));
+    socket.receive(joined(0));
+    socket.receive(event(1, 1));
+    return { client, socket, seen };
+  }
+
+  it("moves past a skipped range without asking for a replay", async () => {
+    const { client, socket, seen } = await setupRoom();
+    socket.receive(skipped(2, 4));
+    expect(client.lastSeq("r")).toBe(4);
+    socket.receive(event(5, 5));
+
+    expect(seen).toEqual([1, 5]);
+    expect(sentFrames(socket)).toEqual([]);
+  });
+
+  it("still replays when events before the skipped range were lost", async () => {
+    const { client, socket, seen } = await setupRoom();
+    socket.receive(skipped(3, 4)); // seq 2 never arrived and was not skipped
+    socket.receive(event(5, 5));
+
+    expect(client.lastSeq("r")).toBe(1);
+    expect(seen).toEqual([1]);
+    expect(sentFrames(socket)).toEqual([{ v: 1, kind: "join", roomId: "r", sinceSeq: 1 }]);
+  });
+
+  it("ignores a skipped range it is already past, or for a room it is not in", async () => {
+    const { client, socket } = await setupRoom();
+    socket.receive(event(2, 2));
+    socket.receive(skipped(1, 1));
+    socket.receive({ ...skipped(1, 3), roomId: "other" });
+
+    expect(client.lastSeq("r")).toBe(2);
+    expect(client.lastSeq("other")).toBe(0);
+    expect(sentFrames(socket)).toEqual([]);
+  });
+});
