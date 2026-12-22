@@ -52,7 +52,9 @@ async function dropAndRejoin(missedEvents: number): Promise<void> {
   await before.join(ROOM);
   goal();
   await settle();
+  // What an app would save, for example across a page reload.
   const lastSeq = before.lastSeq(ROOM);
+  const epoch = before.epoch(ROOM);
   before.close();
   await gone();
   console.log(`  fan drops at seq ${lastSeq}; ${missedEvents} goals happen while away`);
@@ -60,7 +62,7 @@ async function dropAndRejoin(missedEvents: number): Promise<void> {
 
   const after = await connect("fan");
   console.log(`  fan rejoins with sinceSeq ${lastSeq}`);
-  await after.join(ROOM, { sinceSeq: lastSeq });
+  await after.join(ROOM, { sinceSeq: lastSeq, ...(epoch ? { epoch } : {}) });
   goal();
   await settle();
   after.close();
