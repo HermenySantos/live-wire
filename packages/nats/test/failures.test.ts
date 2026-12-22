@@ -69,6 +69,21 @@ describe.skipIf(skipNats)("when NATS fails", { timeout: 30_000 }, () => {
     expect(mod.waiting()).toEqual(["kept"]);
   });
 
+  it("keeps a room whose time ran out while NATS was away", async () => {
+    const adapter = natsAdapter({ servers: nats.url, renewEveryMs: 100 });
+    const a = await start({ roomGraceMs: 100, adapter });
+    const ann = await join(a);
+    const epoch = ann.client.epoch("r");
+    await a.broadcast("r", "chat", "1");
+    await nats.crash();
+    await sleep(1500); // its entry lives for a second
+    await nats.run();
+    const again = () => a.broadcast("r", "chat", "2").catch(() => 0);
+    await expect.poll(again, { timeout: 10_000 }).toBe(2);
+    expect(ann.client.epoch("r")).toBe(epoch);
+    expect(ann.resyncs).toEqual([]);
+  });
+
   it("tells members to resync when NATS comes back empty, without a reconnect", async () => {
     const [a, b] = await Promise.all([start(), start()]);
     const [ann, mod] = [await join(a), await join(b, "mod")];
