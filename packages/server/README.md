@@ -47,7 +47,7 @@ name is 1 to 64 characters, and a payload nests at most 64 arrays and objects.
 - `onEmit` runs first, so moderators only see what it allows. `server.broadcast` skips the queue.
 - `onModeration(record)` is called with `action` `"submitted"`, `"approved"` or `"rejected"`,
   the event, `submittedBy` and `decidedBy` (requests, as in `userOf` above). Store it yourself.
-- The queue is in memory. It is lost on a restart, and when a room stays empty past
+- The queue is in memory, unless you use an adapter. It is lost on a restart, and when a room stays empty past
   `roomGraceMs`. Keep a moderator or a screen in the room.
 
 ## Many clients at once
@@ -63,6 +63,15 @@ const server = await createLiveWireServer({ events, server: http });
 
 `replayBufferSize` (default 1,000) should be at least the events per second in a room, times the
 longest outage to cover in seconds plus 10. See [the load test](../../docs/load-test.md).
+
+## Several servers
+
+- `adapter` says where rooms keep their order, replay buffer and queue. The default is this process.
+  [`@live-wire/redis`](../redis) shares them between servers.
+- `broadcast` returns a promise of the event's seq. It resolves with 0 if the room does not exist. If
+  the adapter fails, it rejects and `onAdapterError` is called, so you may leave it unawaited.
+- `Adapter` is an interface that you can implement. `test/adapter-contract.ts` tests what the server
+  relies on.
 
 ## Slow connections
 

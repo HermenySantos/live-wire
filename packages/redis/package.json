@@ -1,0 +1,22 @@
+{
+  "name": "@live-wire/redis",
+  "version": "0.0.0",
+  "description": "Redis adapter for live-wire: rooms with members on several server processes.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@live-wire/core": "workspace:*",
+    "@live-wire/server": "workspace:*",
+    "@redis/client": "^6.4.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@live-wire/client": "workspace:*",
+    "@types/ws": "^8.18.0",
+    "ws": "^8.18.0"
+  }
+}
