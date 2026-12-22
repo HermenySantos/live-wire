@@ -6,7 +6,7 @@ export {
   type LiveWireClient,
   type LiveWireClientOptions,
   type LiveWireError,
+  type ReconnectOptions,
   type ResyncNeeded,
-  type WebSocketConstructor,
-  type WebSocketLike,
 } from "./client.ts";
+export type { ConnectionStatus, WebSocketConstructor, WebSocketLike } from "./connection.ts";

@@ -11,19 +11,11 @@ import {
   PROTOCOL_VERSION,
   type RawClientMessage,
 } from "@live-wire/core";
+import type { BackoffOptions } from "./backoff.ts";
+import { type ConnectionStatus, openConnection, type WebSocketConstructor } from "./connection.ts";
 
-/** The subset of the WHATWG WebSocket API the client relies on. */
-export interface WebSocketLike {
-  readonly readyState: number;
-  send(data: string): void;
-  close(code?: number, reason?: string): void;
-  addEventListener(type: "open" | "close" | "error", listener: () => void): void;
-  addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
-}
-
-export type WebSocketConstructor = new (url: string) => WebSocketLike;
-
-const OPEN = 1;
+/** Timing of reconnect attempts. See `backoffDelay` for how the wait is picked. */
+export type ReconnectOptions = Partial<BackoffOptions>;
 
 export interface LiveWireClientOptions<E extends EventMap> {
   readonly url: string;
@@ -31,6 +23,11 @@ export interface LiveWireClientOptions<E extends EventMap> {
   readonly events: EventRegistry<E>;
   /** Defaults to `globalThis.WebSocket`. Pass `ws` when running in Node 20. */
   readonly WebSocket?: WebSocketConstructor;
+  /**
+   * Reconnects by default, waiting up to 1 second before the first retry and up to 10
+   * seconds later on, with no limit on attempts. Pass `false` to stay closed after a drop.
+   */
+  readonly reconnect?: ReconnectOptions | false;
 }
 
 export interface EventMeta {
@@ -67,16 +64,30 @@ export interface ResyncNeeded {
 }
 
 export interface LiveWireClient<E extends EventMap> {
-  /** Resolves when the socket is open. */
+  /**
+   * Resolves the first time the connection opens, however many attempts that takes. Rejects
+   * if the client closes before then.
+   */
   readonly ready: Promise<void>;
+  readonly status: ConnectionStatus;
+  /** Called on every status change. Returns an unsubscribe function. */
+  onStatus(handler: (status: ConnectionStatus) => void): () => void;
   /**
    * Join a room. Resolves with the room's current seq once the server confirms.
    * Rejoining a room the client already tracks sends its `lastSeq`, so the server replays
    * whatever was missed. See ADR 0001, "Ordering and replay".
+   *
+   * The client stays in the room across reconnects until `leave`. A join made while offline
+   * is sent once the connection opens. Rejects if the server refuses, or if the
+   * client closes, or leaves and loses the connection, before the server confirms.
    */
   join(roomId: string, options?: JoinOptions): Promise<{ seq: number }>;
   leave(roomId: string): void;
-  /** Validate locally, then send. Throws a TypeError on an invalid payload. */
+  /**
+   * Validate locally, then send. Throws a TypeError on an invalid payload, and an Error
+   * while the connection is not open: emits are never queued, so the app decides whether a
+   * late one still makes sense.
+   */
   emit<K extends EventName<E>>(roomId: string, type: K, data: EventInput<E, K>): void;
   /** Subscribe to one event type. Returns an unsubscribe function. */
   on<K extends EventName<E>>(type: K, handler: EventHandler<E, K>): () => void;
@@ -89,7 +100,13 @@ export interface LiveWireClient<E extends EventMap> {
   onResync(handler: (resync: ResyncNeeded) => void): () => void;
   /** Highest seq seen for a room, or 0. Used for gap detection and replay. */
   lastSeq(roomId: string): number;
+  /** Close for good. Stops reconnecting and rejects joins still waiting for an answer. */
   close(): void;
+}
+
+interface JoinWaiter {
+  resolve(result: { seq: number }): void;
+  reject(reason: Error): void;
 }
 
 function toText(data: unknown): string {
@@ -100,10 +117,14 @@ function toText(data: unknown): string {
   return String(data);
 }
 
+function leftBeforeJoined(roomId: string): Error {
+  return new Error(`Left room "${roomId}" before the join was confirmed`);
+}
+
 export function createLiveWireClient<E extends EventMap>(
   options: LiveWireClientOptions<E>,
 ): LiveWireClient<E> {
-  const { events, url } = options;
+  const { events, url, reconnect = {} } = options;
   const Ctor =
     options.WebSocket ??
     (globalThis as { WebSocket?: WebSocketConstructor }).WebSocket ??
@@ -115,26 +136,81 @@ export function createLiveWireClient<E extends EventMap>(
   const handlers = new Map<string, Set<(data: unknown, meta: EventMeta) => void>>();
   const errorHandlers = new Set<(error: LiveWireError) => void>();
   const resyncHandlers = new Set<(resync: ResyncNeeded) => void>();
-  const pendingJoins = new Map<string, Array<(result: { seq: number }) => void>>();
+  const statusHandlers = new Set<(status: ConnectionStatus) => void>();
+  const pendingJoins = new Map<string, JoinWaiter[]>();
+  /** Rooms the app has joined and not left. Rejoined every time the connection opens. */
+  const wantedRooms = new Set<string>();
   const seqByRoom = new Map<string, number>();
   /** The seq from the latest `joined` per room, so `replay_unavailable` knows where live resumes. */
   const joinedSeqByRoom = new Map<string, number>();
   /** Rooms with a gap-triggered rejoin in flight, so a burst of gaps sends one request. */
   const replaying = new Set<string>();
 
-  // TODO(reconnect, week 3): wrap the socket in a reconnecting transport with jittered
-  // exponential backoff, re-join every room on open, and send `sinceSeq` so the
-  // server can replay missed events. Today a dropped socket stays dropped.
-  const socket = new Ctor(url);
-
+  let markReady: () => void;
+  let failReady: (reason: Error) => void;
   const ready = new Promise<void>((resolve, reject) => {
-    socket.addEventListener("open", () => resolve());
-    socket.addEventListener("error", () =>
-      reject(new Error(`WebSocket error while connecting to ${url}`)),
-    );
+    markReady = resolve;
+    failReady = reject;
   });
   // Avoid an unhandled rejection if the caller never awaits `ready`.
   ready.catch(() => {});
+
+  const connection = openConnection({
+    url,
+    WebSocket: Ctor,
+    backoff: reconnect && {
+      baseDelayMs: reconnect.baseDelayMs ?? 1000,
+      maxDelayMs: reconnect.maxDelayMs ?? 10_000,
+    },
+    onMessage: handleMessage,
+    onStatus: handleStatus,
+  });
+
+  function handleStatus(status: ConnectionStatus): void {
+    switch (status.state) {
+      case "open":
+        // Rejoin before the app hears about it, so an emit from a status handler reaches the
+        // server after the join it depends on.
+        for (const roomId of wantedRooms) sendJoin(roomId, seqByRoom.get(roomId));
+        markReady();
+        break;
+      case "reconnecting":
+        // Whatever was in flight on the old socket is gone: a gap replay, or a `left`.
+        replaying.clear();
+        for (const roomId of [...seqByRoom.keys(), ...pendingJoins.keys()]) {
+          if (!wantedRooms.has(roomId)) dropRoom(roomId, leftBeforeJoined(roomId));
+        }
+        break;
+      case "closed": {
+        const reason = new Error(`live-wire client closed (${url})`);
+        failReady(reason);
+        for (const roomId of pendingJoins.keys()) rejectJoins(roomId, reason);
+        break;
+      }
+    }
+    for (const handler of statusHandlers) {
+      // A handler may call close(). Later handlers have then already been told "closed".
+      if (connection.status === status) handler(status);
+    }
+  }
+
+  function forgetRoom(roomId: string): void {
+    seqByRoom.delete(roomId);
+    joinedSeqByRoom.delete(roomId);
+    replaying.delete(roomId);
+  }
+
+  /** Forget a room this client is no longer in, along with any join still waiting on it. */
+  function dropRoom(roomId: string, reason: Error): void {
+    forgetRoom(roomId);
+    rejectJoins(roomId, reason);
+  }
+
+  function rejectJoins(roomId: string, reason: Error): void {
+    const waiters = pendingJoins.get(roomId) ?? [];
+    pendingJoins.delete(roomId);
+    for (const { reject } of waiters) reject(reason);
+  }
 
   function reportError(error: LiveWireError): void {
     for (const handler of errorHandlers) handler(error);
@@ -152,7 +228,7 @@ export function createLiveWireClient<E extends EventMap>(
     if (previous !== undefined && envelope.seq > previous + 1) {
       // A gap: never deliver out of order. Rejoin from the last seq seen; the replay
       // brings the missing events and this one again, in order.
-      if (!replaying.has(envelope.roomId) && socket.readyState === OPEN) {
+      if (!replaying.has(envelope.roomId) && connection.isOpen) {
         replaying.add(envelope.roomId);
         sendJoin(envelope.roomId, previous);
       }
@@ -164,8 +240,8 @@ export function createLiveWireClient<E extends EventMap>(
     for (const handler of handlers.get(envelope.type) ?? []) handler(envelope.data, meta);
   }
 
-  socket.addEventListener("message", (event) => {
-    const decoded = decodeServerMessage(events, toText(event.data));
+  function handleMessage(data: unknown): void {
+    const decoded = decodeServerMessage(events, toText(data));
     if (!decoded.ok) {
       reportError({ code: "decode_failed", message: decoded.error.message });
       return;
@@ -181,13 +257,11 @@ export function createLiveWireClient<E extends EventMap>(
         if (!seqByRoom.has(message.roomId)) seqByRoom.set(message.roomId, message.seq);
         const waiters = pendingJoins.get(message.roomId) ?? [];
         pendingJoins.delete(message.roomId);
-        for (const resolve of waiters) resolve({ seq: message.seq });
+        for (const { resolve } of waiters) resolve({ seq: message.seq });
         return;
       }
       case "left":
-        seqByRoom.delete(message.roomId);
-        joinedSeqByRoom.delete(message.roomId);
-        replaying.delete(message.roomId);
+        forgetRoom(message.roomId);
         return;
       case "error": {
         const joinedSeq = message.roomId ? joinedSeqByRoom.get(message.roomId) : undefined;
@@ -199,6 +273,11 @@ export function createLiveWireClient<E extends EventMap>(
           for (const handler of resyncHandlers) handler(resync);
           return;
         }
+        // A refused room would be refused again on every reconnect.
+        if (message.code === "too_many_rooms" && message.roomId) {
+          wantedRooms.delete(message.roomId);
+          dropRoom(message.roomId, new Error(message.message));
+        }
         reportError({
           code: message.code,
           message: message.message,
@@ -207,33 +286,49 @@ export function createLiveWireClient<E extends EventMap>(
         return;
       }
     }
-  });
+  }
 
   function sendRaw(message: RawClientMessage): void {
-    if (socket.readyState !== OPEN) {
-      throw new Error("live-wire client is not connected. Await client.ready first.");
-    }
-    socket.send(encode(message));
+    connection.send(encode(message));
   }
 
   return {
     ready,
-    async join(roomId, joinOptions = {}) {
-      await ready;
-      return new Promise((resolve) => {
+    get status() {
+      return connection.status;
+    },
+    onStatus(handler) {
+      statusHandlers.add(handler);
+      return () => {
+        statusHandlers.delete(handler);
+      };
+    },
+    join(roomId, joinOptions = {}) {
+      return new Promise((resolve, reject) => {
+        if (connection.status.state === "closed") {
+          reject(new Error(`live-wire client closed (${url})`));
+          return;
+        }
         const waiters = pendingJoins.get(roomId) ?? [];
-        waiters.push(resolve);
+        waiters.push({ resolve, reject });
         pendingJoins.set(roomId, waiters);
-        const tracked = seqByRoom.get(roomId);
-        if (tracked === undefined && joinOptions.sinceSeq !== undefined) {
+        wantedRooms.add(roomId);
+        if (!seqByRoom.has(roomId) && joinOptions.sinceSeq !== undefined) {
           // Start from the caller's snapshot so the replayed events are delivered.
           seqByRoom.set(roomId, joinOptions.sinceSeq);
         }
-        sendJoin(roomId, tracked ?? joinOptions.sinceSeq);
+        // Offline, the join goes out with the rest of `wantedRooms` when the socket opens.
+        if (connection.isOpen) sendJoin(roomId, seqByRoom.get(roomId));
       });
     },
     leave(roomId) {
-      sendRaw({ v: PROTOCOL_VERSION, kind: "leave", roomId });
+      wantedRooms.delete(roomId);
+      if (connection.isOpen) {
+        sendRaw({ v: PROTOCOL_VERSION, kind: "leave", roomId });
+        return;
+      }
+      // The server already dropped this client from the room along with the socket.
+      dropRoom(roomId, leftBeforeJoined(roomId));
     },
     emit(roomId, type, data) {
       const payload = events.parse(type, data);
@@ -269,7 +364,7 @@ export function createLiveWireClient<E extends EventMap>(
       return seqByRoom.get(roomId) ?? 0;
     },
     close() {
-      socket.close(1000, "client closed");
+      connection.close();
     },
   };
 }

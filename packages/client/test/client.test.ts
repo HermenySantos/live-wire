@@ -1,39 +1,10 @@
 import { defineEvents } from "@live-wire/core";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { createLiveWireClient, type WebSocketLike } from "../src/index.ts";
+import { createLiveWireClient } from "../src/index.ts";
+import { FakeSocket } from "./fake-socket.ts";
 
 const events = defineEvents({ ping: z.object({ n: z.number() }) });
-
-class FakeSocket implements WebSocketLike {
-  static last: FakeSocket | undefined;
-  readyState = 0;
-  sent: string[] = [];
-  readonly listeners = new Map<string, Array<(event: { data: unknown }) => void>>();
-
-  constructor(readonly url: string) {
-    FakeSocket.last = this;
-  }
-  addEventListener(type: string, listener: (event: { data: unknown }) => void) {
-    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
-  }
-  emitLocal(type: string, data: unknown = undefined) {
-    for (const listener of this.listeners.get(type) ?? []) listener({ data });
-  }
-  send(data: string) {
-    this.sent.push(data);
-  }
-  close() {
-    this.readyState = 3;
-  }
-  open() {
-    this.readyState = 1;
-    this.emitLocal("open");
-  }
-  receive(frame: unknown) {
-    this.emitLocal("message", JSON.stringify(frame));
-  }
-}
 
 function setup() {
   const client = createLiveWireClient({ url: "ws://test", events, WebSocket: FakeSocket });
