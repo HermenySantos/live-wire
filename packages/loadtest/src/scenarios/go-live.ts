@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
-import { Harness } from "../harness.ts";
+import { Harness, sum } from "../harness.ts";
 import { amount, count, ms, percent, scenario } from "../scenario.ts";
 import { summarize } from "../stats.ts";
 
@@ -15,30 +15,57 @@ export const goLive = scenario({
     bytes: count.default(200).describe("added to each event as padding"),
     seconds: amount.default(10),
     backlog: count.optional().describe("connections the kernel may queue, Node's default is 511"),
+    servers: count.default(1).describe("processes. More than one share their rooms with Redis"),
+    adapter: z.enum(["memory", "redis"]).optional().describe("to try Redis with one server"),
+    clientProcesses: count.optional(),
   }),
-  run: ({ rooms, clients, perSecond, bytes, seconds, backlog }) =>
-    Harness.run(backlog === undefined ? {} : { backlog }, async (harness) => {
-      const before = await harness.server.call("memory", {});
+  run: ({ rooms, clients, perSecond, bytes, seconds, backlog, servers, ...rest }) => {
+    const { adapter, clientProcesses } = rest;
+    if (adapter === "memory" && servers > 1) throw new Error("Several servers need Redis");
+    const options = {
+      servers,
+      redis: servers > 1 || adapter === "redis",
+      ...(backlog === undefined ? {} : { backlog }),
+    };
+    const test = async (harness: Harness) => {
+      const usage = () => Promise.all(harness.servers.map((server) => server.call("usage", {})));
+      const memory = async () => {
+        const parts = await Promise.all(harness.servers.map((server) => server.call("memory", {})));
+        return {
+          rss: sum(parts.map(({ rss }) => rss)),
+          heapAndExternal: sum(parts.map(({ heapUsed, external }) => heapUsed + external)),
+        };
+      };
+      const before = await memory();
       const connections = rooms * clients;
-      await harness.server.call("usage", {}); // start counting here
+      await usage(); // start counting here
       const failed = await harness.join({ group: "all", clients: connections, rooms });
       const arrival = await harness.take("all");
-      const joining = await harness.server.call("usage", {});
+      const joining = await usage();
       const clientsBusyJoining = await harness.clientsBusy();
-      const after = await harness.server.call("memory", {});
+      const after = await memory();
 
       const plan = { rooms, perSecond, bytes };
       // Node compiles hot code as it runs. The first seconds measure that and not the server.
-      await harness.server.call("broadcast", { ...plan, seconds: WARM_UP_SECONDS });
+      await harness.broadcast({ ...plan, seconds: WARM_UP_SECONDS });
       await sleep(500);
       await harness.take("all");
       await harness.clientsBusy();
 
-      const broadcast = await harness.server.call("broadcast", { ...plan, seconds });
+      const redisBefore = await harness.redisCpuMs();
+      await usage();
+      const broadcasts = await harness.broadcast({ ...plan, seconds });
+      const used = await usage();
+      const redisCpuMs = (await harness.redisCpuMs()) - redisBefore;
       const clientsBusy = await harness.clientsBusy();
       await sleep(1000); // for what is still on its way
       const { latencies, drops } = await harness.take("all");
       const latency = summarize(latencies);
+      const sent = sum(broadcasts.map((broadcast) => broadcast.sent));
+      const tookMs = Math.max(...broadcasts.map((broadcast) => broadcast.tookMs));
+      const busiest = (parts: { busy: number }[]) =>
+        percent(Math.max(...parts.map(({ busy }) => busy)));
+      const cpuUs = (parts: { cpuMs: number }[]) => sum(parts.map(({ cpuMs }) => cpuMs)) * 1000;
       const perConnection = (bytes: number) =>
         `${(bytes / (connections - failed) / 1024).toFixed(1)} KiB`;
 
@@ -47,21 +74,29 @@ export const goLive = scenario({
         "failed to join": failed,
         "socket open, ms": ms(summarize(arrival.openMs)),
         "in the room, ms": ms(summarize(arrival.joinMs)),
-        "server busy, joining": percent(joining.busy),
-        "server CPU per join, us": ((joining.cpuMs * 1000) / connections).toFixed(0),
+        "busiest server, joining": busiest(joining),
+        "server CPU per join, us": (cpuUs(joining) / connections).toFixed(0),
         "busiest client process, joining": percent(clientsBusyJoining),
         "memory per connection, RSS": perConnection(after.rss - before.rss),
         "memory per connection, heap and external": perConnection(
-          after.heapUsed + after.external - before.heapUsed - before.external,
+          after.heapAndExternal - before.heapAndExternal,
         ),
         "deliveries per second, asked": rooms * perSecond * clients,
-        "deliveries per second, done": Math.round(latency.count / (broadcast.tookMs / 1000)),
-        "deliveries missing": broadcast.sent * clients - latency.count,
+        "deliveries per second, done": Math.round(latency.count / (tookMs / 1000)),
+        "deliveries missing": sent * clients - latency.count,
         disconnected: drops,
         "fan-out latency, ms": ms(latency),
-        "server busy": percent(broadcast.busy),
-        "server CPU per delivery, us": ((broadcast.cpuMs * 1000) / latency.count).toFixed(1),
+        "busiest server": busiest(used),
+        "server CPU per delivery, us": (cpuUs(used) / latency.count).toFixed(1),
         "busiest client process": percent(clientsBusy),
+        ...(harness.redis
+          ? {
+              "Redis, of one core": percent(redisCpuMs / tookMs),
+              "Redis CPU per event, us": ((redisCpuMs * 1000) / sent).toFixed(1),
+            }
+          : {}),
       };
-    }),
+    };
+    return Harness.run(options, test, clientProcesses);
+  },
 });
