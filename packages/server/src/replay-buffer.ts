@@ -52,17 +52,4 @@ export class ReplayBuffer {
     const missed = this.#lastSeq - seq;
     return missed >= 0 && missed <= this.size;
   }
-
-  /**
-   * The frames after `sinceSeq`, oldest first. `[]` means the client is caught up.
-   * `undefined` means they cannot all be replayed: some were evicted, or `sinceSeq` is
-   * ahead of the room.
-   */
-  since(sinceSeq: number): string[] | undefined {
-    const missed = this.#lastSeq - sinceSeq;
-    if (missed < 0 || missed > this.size) return undefined;
-    if (missed === 0) return [];
-    const oldestFirst = [...this.#frames.slice(this.#next), ...this.#frames.slice(0, this.#next)];
-    return oldestFirst.slice(-missed);
-  }
 }
