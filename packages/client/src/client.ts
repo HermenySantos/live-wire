@@ -11,6 +11,7 @@ import {
   encode,
   PROTOCOL_VERSION,
   type RawClientMessage,
+  SUPPORTED_VERSIONS,
 } from "@live-wire/core";
 import type { BackoffOptions } from "./backoff.ts";
 import { type ConnectionStatus, openConnection, type WebSocketConstructor } from "./connection.ts";
@@ -43,7 +44,11 @@ export type EventHandler<E extends EventMap, K extends EventName<E>> = (
 ) => void;
 
 export interface LiveWireError {
-  /** `decode_failed` is raised by this client. Every other code comes from the server. */
+  /**
+   * `decode_failed` is raised by this client. `unsupported_version` means the server cannot
+   * talk to it, and the client has closed: ask the user to reload. Every other code answers
+   * something this client sent.
+   */
   readonly code: ErrorCode | "decode_failed";
   /** Why a frame could not be decoded. Only set with `decode_failed`. */
   readonly reason?: DecodeError["code"];
@@ -164,6 +169,9 @@ export function createLiveWireClient<E extends EventMap>(
   /** Rooms with a gap-triggered rejoin in flight, so a burst of gaps sends one request. */
   const replaying = new Set<string>();
 
+  /** Why the client is, or would be, closed. Joins and `ready` reject with it. */
+  let closeReason = `live-wire client closed (${url})`;
+
   let markReady: () => void;
   let failReady: (reason: Error) => void;
   const ready = new Promise<void>((resolve, reject) => {
@@ -182,7 +190,14 @@ export function createLiveWireClient<E extends EventMap>(
     },
     onMessage: handleMessage,
     onStatus: handleStatus,
+    onUnsupportedVersion: handleUnsupportedVersion,
   });
+
+  function handleUnsupportedVersion(): void {
+    const spoken = SUPPORTED_VERSIONS.join(", ");
+    closeReason = `The server does not support this client's protocol version (${spoken})`;
+    reportError({ code: "unsupported_version", message: closeReason });
+  }
 
   function handleStatus(status: ConnectionStatus): void {
     switch (status.state) {
@@ -200,7 +215,7 @@ export function createLiveWireClient<E extends EventMap>(
         }
         break;
       case "closed": {
-        const reason = new Error(`live-wire client closed (${url})`);
+        const reason = new Error(closeReason);
         failReady(reason);
         for (const roomId of pendingJoins.keys()) rejectJoins(roomId, reason);
         break;
@@ -365,7 +380,7 @@ export function createLiveWireClient<E extends EventMap>(
     join(roomId, joinOptions = {}) {
       return new Promise((resolve, reject) => {
         if (connection.status.state === "closed") {
-          reject(new Error(`live-wire client closed (${url})`));
+          reject(new Error(closeReason));
           return;
         }
         const waiters = pendingJoins.get(roomId) ?? [];

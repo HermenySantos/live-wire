@@ -1,15 +1,18 @@
+import { NO_COMMON_VERSION, offeredSubprotocols } from "@live-wire/core";
 import { type BackoffOptions, backoffDelay } from "./backoff.ts";
 
 /** The subset of the WHATWG WebSocket API the client relies on. */
 export interface WebSocketLike {
   readonly readyState: number;
+  /** The subprotocol the server picked, once open. It carries the protocol version. */
+  readonly protocol: string;
   send(data: string): void;
   close(code?: number, reason?: string): void;
   addEventListener(type: "open" | "close" | "error", listener: () => void): void;
   addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
 }
 
-export type WebSocketConstructor = new (url: string) => WebSocketLike;
+export type WebSocketConstructor = new (url: string, protocols: string[]) => WebSocketLike;
 
 const OPEN = 1;
 
@@ -19,7 +22,10 @@ export type ConnectionStatus =
   | { readonly state: "open" }
   /** Waiting for, or making, retry number `attempt`. It starts `delayMs` after this status. */
   | { readonly state: "reconnecting"; readonly attempt: number; readonly delayMs: number }
-  /** Final: `close()` was called, or the socket dropped with reconnect turned off. */
+  /**
+   * Final: `close()` was called, the socket dropped with reconnect turned off, or the server
+   * does not speak this client's protocol version.
+   */
   | { readonly state: "closed" };
 
 export interface ConnectionOptions {
@@ -29,6 +35,8 @@ export interface ConnectionOptions {
   readonly backoff: BackoffOptions | false;
   readonly onMessage: (data: unknown) => void;
   readonly onStatus: (status: ConnectionStatus) => void;
+  /** The server shares no protocol version with this client. `closed` follows. */
+  readonly onUnsupportedVersion: () => void;
 }
 
 export interface Connection {
@@ -44,7 +52,7 @@ export interface Connection {
  * jittered backoff and knows nothing about rooms: the client rejoins them on `open`.
  */
 export function openConnection(options: ConnectionOptions): Connection {
-  const { url, WebSocket: Ctor, backoff, onMessage, onStatus } = options;
+  const { url, WebSocket: Ctor, backoff, onMessage, onStatus, onUnsupportedVersion } = options;
   let status: ConnectionStatus = { state: "connecting" };
   let attempt = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -57,9 +65,15 @@ export function openConnection(options: ConnectionOptions): Connection {
   }
 
   function connect(): WebSocketLike {
-    const opened = new Ctor(url);
+    const opened = new Ctor(url, offeredSubprotocols());
     opened.addEventListener("open", () => {
       if (status.state === "closed") return;
+      if (opened.protocol === NO_COMMON_VERSION) {
+        // Trying again would get the same answer, from every client in the audience.
+        onUnsupportedVersion();
+        close();
+        return;
+      }
       if (backoff) {
         // Only a connection that lasts resets the backoff. Resetting on open would let a
         // server that accepts and then drops everyone be hit at the shortest delay forever.
@@ -95,6 +109,14 @@ export function openConnection(options: ConnectionOptions): Connection {
     setStatus({ state: "reconnecting", attempt, delayMs });
   }
 
+  function close(): void {
+    if (status.state === "closed") return;
+    clearTimeout(retryTimer);
+    clearTimeout(stableTimer);
+    socket.close(1000, "client closed");
+    setStatus({ state: "closed" });
+  }
+
   // `status` can lag the socket: it stays "open" while the socket is closing.
   const isOpen = () => status.state === "open" && socket.readyState === OPEN;
 
@@ -109,12 +131,6 @@ export function openConnection(options: ConnectionOptions): Connection {
       if (!isOpen()) throw new Error("live-wire client is not connected");
       socket.send(data);
     },
-    close() {
-      if (status.state === "closed") return;
-      clearTimeout(retryTimer);
-      clearTimeout(stableTimer);
-      socket.close(1000, "client closed");
-      setStatus({ state: "closed" });
-    },
+    close,
   };
 }

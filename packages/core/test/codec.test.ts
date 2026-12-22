@@ -67,7 +67,7 @@ describe("decode validation", () => {
   });
 
   it("rejects a bad envelope", () => {
-    const frame = JSON.stringify({ v: 99, kind: "join", roomId: "x" });
+    const frame = JSON.stringify({ v: 1, kind: "jump", roomId: "x" });
     expect(decodeClientMessage(events, frame)).toMatchObject({
       ok: false,
       error: { code: "invalid_envelope" },

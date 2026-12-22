@@ -55,7 +55,7 @@ Server to client:
 | `skipped` | `v`, `roomId`, `fromSeq`, `toSeq` (both included)            |
 | `error`   | `v`, `code`, `message`, `roomId?`                            |
 
-- `v` is the protocol version. A breaking change bumps it.
+- `v` is the protocol version. A breaking change bumps it. See "Version negotiation".
 - `roomId` is 1 to 128 characters from `[A-Za-z0-9_.:-]`, safe to use as a Redis key or
   broker subject without escaping.
 - `seq` is a per-room integer assigned by whichever node owns the room. It starts at 1 and
@@ -70,6 +70,27 @@ Server to client:
   client, so a compromised or buggy peer cannot inject malformed data into application code.
 - A payload may nest at most 64 arrays and objects. Parsing deeper JSON works, but encoding
   it again overflows the stack, so a small frame of brackets could stop the server.
+
+### Version negotiation
+
+- The version is agreed in the WebSocket handshake, through the standard subprotocol list. The
+  client offers `live-wire.v<N>` for every version it speaks, then plain `live-wire`. The
+  server answers with its newest version that the client also offered. This costs no round
+  trip, and when a room goes live a `hello` exchange would cost every client one.
+- If they share no version, the server answers `live-wire`, which means "no version in
+  common", and closes with code 4010. Refusing the handshake would be simpler, but a browser
+  hides the reason, and the client would retry without end. These two names and the code can
+  never change, because they are what peers of different versions still understand.
+- A client that gets this answer reports `unsupported_version` to the application and closes
+  for good. In a browser the fix is a page reload that loads a newer client.
+- A new version is therefore deployed to servers first, with the old one still supported. A
+  newer client that reaches an old server in the middle of a deploy would stay closed.
+- A client that offers no subprotocol is taken to speak version 1, which keeps command line
+  tools usable. Every frame still carries `v`, and a wrong one gets an `unsupported_version`
+  error instead of a complaint about the envelope.
+- Adding an optional field, a frame kind, an error code or an event type does not bump `v`.
+  Peers ignore a field they do not know, and report a frame they do not know and carry on.
+  Removing or changing the meaning of anything does bump it.
 
 ### Ordering and replay
 
@@ -119,7 +140,8 @@ Server to client:
 ### Reconnect
 
 - The client replaces a dropped socket until the application calls `close()`, whatever the
-  close code, including when the very first attempt fails. There is no attempt limit.
+  close code, including when the very first attempt fails. There is no attempt limit. The one
+  exception is a server with no protocol version in common, where a retry cannot help.
 - The wait before attempt `n` is random between 0 and `min(10 s, 1 s * 2^(n - 1))` (full
   jitter), so an audience that dropped together does not come back together. The 10 second
   cap is well under the server's 30 second room grace period, so rooms survive short outages.

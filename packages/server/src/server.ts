@@ -1,14 +1,18 @@
 import type { Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
+  CLOSE_UNSUPPORTED_VERSION,
   decodeClientMessage,
   type EventData,
   type EventMap,
   type EventName,
   type EventRegistry,
   encode,
+  NO_COMMON_VERSION,
   PROTOCOL_VERSION,
   type RawServerMessage,
+  SUPPORTED_VERSIONS,
+  selectSubprotocol,
 } from "@live-wire/core";
 import { WebSocketServer } from "ws";
 import { type DeliveryCounters, Outbox } from "./outbox.ts";
@@ -133,15 +137,21 @@ export async function createLiveWireServer<E extends EventMap>(
   const connections = new Set<Connection>();
   const counters: DeliveryCounters = { dropped: 0, coalesced: 0, slowDisconnects: 0 };
 
+  const socketOptions = {
+    maxPayload: maxPayloadBytes,
+    // Only called when the client offers subprotocols. A client that offers none is taken to
+    // speak version 1, and the `v` on its frames is checked either way.
+    handleProtocols: (offered: Set<string>) => selectSubprotocol(offered) ?? false,
+  };
   const wss = options.server
     ? new WebSocketServer({
+        ...socketOptions,
         server: options.server,
-        maxPayload: maxPayloadBytes,
         ...(options.path ? { path: options.path } : {}),
       })
     : new WebSocketServer({
+        ...socketOptions,
         port: options.port ?? 0,
-        maxPayload: maxPayloadBytes,
         ...(options.host ? { host: options.host } : {}),
         ...(options.path ? { path: options.path } : {}),
       });
@@ -170,6 +180,12 @@ export async function createLiveWireServer<E extends EventMap>(
     // closes this socket with the matching code. With no listener, Node would throw and one
     // bad client would take the whole server down. `close` does the cleanup.
     socket.on("error", () => {});
+
+    if (socket.protocol === NO_COMMON_VERSION) {
+      const reason = `supported versions: ${SUPPORTED_VERSIONS.join(", ")}`;
+      socket.close(CLOSE_UNSUPPORTED_VERSION, reason);
+      return;
+    }
 
     const outbox = new Outbox(socket, highWaterMarkBytes, counters);
     const connection: Connection = { outbox, rooms: new Set() };
