@@ -1,36 +1,34 @@
 import { createLiveWireClient, type LiveWireClient, type PendingEvent } from "@live-wire/client";
 import { defineEvents } from "@live-wire/core";
+import { WebSocket } from "ws";
+import { z } from "zod";
 import {
+  type AdapterFactory,
   createLiveWireServer,
   type LiveWireServer,
   type LiveWireServerOptions,
-} from "@live-wire/server";
-import { WebSocket } from "ws";
-import { z } from "zod";
-import { type RedisAdapterOptions, redisAdapter } from "../src/index.ts";
+} from "../src/index.ts";
 
 export const events = defineEvents(
   { chat: z.string(), question: z.string() },
   { question: { moderated: true } },
 );
 export type Events = typeof events.schemas;
-type Options = Partial<LiveWireServerOptions<Events>> & {
-  readonly redis?: Partial<RedisAdapterOptions>;
-};
+type Options = Partial<LiveWireServerOptions<Events>>;
 
-/** Servers and clients of one test. `url` is asked for each server that starts. */
-export function cluster(url: () => string) {
+/** Servers that share their rooms, and clients, for one test. `adapter` is called per server. */
+export function cluster(adapter: () => AdapterFactory) {
   const servers: LiveWireServer<Events>[] = [];
   const clients: LiveWireClient<Events>[] = [];
   const errors: unknown[] = [];
 
-  async function start({ redis, ...options }: Options = {}): Promise<LiveWireServer<Events>> {
+  async function start(options: Options = {}): Promise<LiveWireServer<Events>> {
     const server = await createLiveWireServer({
       events,
       host: "127.0.0.1",
       onJoin: ({ request }) => (request.url?.endsWith("mod") ? "moderator" : true),
       onAdapterError: (error) => errors.push(error),
-      adapter: redisAdapter({ url: url(), ...redis }),
+      adapter: adapter(),
       ...options,
     });
     servers.push(server);
