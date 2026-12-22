@@ -1,0 +1,120 @@
+import { type BackoffOptions, backoffDelay } from "./backoff.ts";
+
+/** The subset of the WHATWG WebSocket API the client relies on. */
+export interface WebSocketLike {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: "open" | "close" | "error", listener: () => void): void;
+  addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
+}
+
+export type WebSocketConstructor = new (url: string) => WebSocketLike;
+
+const OPEN = 1;
+
+export type ConnectionStatus =
+  /** The first attempt to connect is in progress. */
+  | { readonly state: "connecting" }
+  | { readonly state: "open" }
+  /** Waiting for, or making, retry number `attempt`. It starts `delayMs` after this status. */
+  | { readonly state: "reconnecting"; readonly attempt: number; readonly delayMs: number }
+  /** Final: `close()` was called, or the socket dropped with reconnect turned off. */
+  | { readonly state: "closed" };
+
+export interface ConnectionOptions {
+  readonly url: string;
+  readonly WebSocket: WebSocketConstructor;
+  /** `false` closes the connection for good on the first drop. */
+  readonly backoff: BackoffOptions | false;
+  readonly onMessage: (data: unknown) => void;
+  readonly onStatus: (status: ConnectionStatus) => void;
+}
+
+export interface Connection {
+  readonly status: ConnectionStatus;
+  readonly isOpen: boolean;
+  /** Throws when the socket is not open. Nothing is queued. */
+  send(data: string): void;
+  close(): void;
+}
+
+/**
+ * One logical connection over a series of WebSockets. It replaces a dropped socket after a
+ * jittered backoff and knows nothing about rooms: the client rejoins them on `open`.
+ */
+export function openConnection(options: ConnectionOptions): Connection {
+  const { url, WebSocket: Ctor, backoff, onMessage, onStatus } = options;
+  let status: ConnectionStatus = { state: "connecting" };
+  let attempt = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let stableTimer: ReturnType<typeof setTimeout> | undefined;
+  let socket = connect();
+
+  function setStatus(next: ConnectionStatus): void {
+    status = next;
+    onStatus(next);
+  }
+
+  function connect(): WebSocketLike {
+    const opened = new Ctor(url);
+    opened.addEventListener("open", () => {
+      if (status.state === "closed") return;
+      if (backoff) {
+        // Only a connection that lasts resets the backoff. Resetting on open would let a
+        // server that accepts and then drops everyone be hit at the shortest delay forever.
+        stableTimer = setTimeout(() => {
+          attempt = 0;
+        }, backoff.maxDelayMs);
+      }
+      setStatus({ state: "open" });
+    });
+    opened.addEventListener("message", (event) => {
+      if (status.state !== "closed") onMessage(event.data);
+    });
+    // A `close` event always follows `error`, so `close` alone drives reconnecting. The
+    // empty listener is needed because `ws` throws on an `error` nobody listens for.
+    opened.addEventListener("error", () => {});
+    opened.addEventListener("close", handleDrop);
+    return opened;
+  }
+
+  function handleDrop(): void {
+    if (status.state === "closed") return;
+    clearTimeout(stableTimer);
+    if (!backoff) {
+      setStatus({ state: "closed" });
+      return;
+    }
+    attempt += 1;
+    const delayMs = backoffDelay(attempt, backoff);
+    // Schedule before notifying, so a status handler can call close() and cancel the retry.
+    retryTimer = setTimeout(() => {
+      socket = connect();
+    }, delayMs);
+    setStatus({ state: "reconnecting", attempt, delayMs });
+  }
+
+  // `status` can lag the socket: it stays "open" while the socket is closing.
+  const isOpen = () => status.state === "open" && socket.readyState === OPEN;
+
+  return {
+    get status() {
+      return status;
+    },
+    get isOpen() {
+      return isOpen();
+    },
+    send(data) {
+      if (!isOpen()) throw new Error("live-wire client is not connected");
+      socket.send(data);
+    },
+    close() {
+      if (status.state === "closed") return;
+      clearTimeout(retryTimer);
+      clearTimeout(stableTimer);
+      socket.close(1000, "client closed");
+      setStatus({ state: "closed" });
+    },
+  };
+}
