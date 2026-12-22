@@ -39,21 +39,24 @@ Every frame is a versioned JSON object, validated with Zod on receipt.
 
 Client to server:
 
-| kind    | fields                               |
-| ------- | ------------------------------------ |
-| `join`  | `v`, `roomId`, `sinceSeq?`, `epoch?` |
-| `leave` | `v`, `roomId`                        |
-| `emit`  | `v`, `roomId`, `type`, `data`        |
+| kind       | fields                                                  |
+| ---------- | ------------------------------------------------------- |
+| `join`     | `v`, `roomId`, `sinceSeq?`, `epoch?`                    |
+| `leave`    | `v`, `roomId`                                           |
+| `emit`     | `v`, `roomId`, `type`, `data`                           |
+| `moderate` | `v`, `roomId`, `id`, `decision` (`approve` or `reject`) |
 
 Server to client:
 
-| kind      | fields                                                       |
-| --------- | ------------------------------------------------------------ |
-| `event`   | `v`, `roomId`, `seq`, `ts`, `type`, `data`                   |
-| `joined`  | `v`, `roomId`, `seq` (last seq issued in the room), `epoch?` |
-| `left`    | `v`, `roomId`                                                |
-| `skipped` | `v`, `roomId`, `fromSeq`, `toSeq` (both included)            |
-| `error`   | `v`, `code`, `message`, `roomId?`                            |
+| kind       | fields                                                                     |
+| ---------- | -------------------------------------------------------------------------- |
+| `event`    | `v`, `roomId`, `seq`, `ts`, `type`, `data`                                 |
+| `joined`   | `v`, `roomId`, `seq` (last seq issued in the room), `epoch?`, `moderator?` |
+| `left`     | `v`, `roomId`                                                              |
+| `skipped`  | `v`, `roomId`, `fromSeq`, `toSeq` (both included)                          |
+| `pending`  | `v`, `roomId`, `id`, `ts`, `type`, `data`, to moderators only              |
+| `resolved` | `v`, `roomId`, `id`, to moderators only                                    |
+| `error`    | `v`, `code`, `message`, `roomId?`                                          |
 
 - `v` is the protocol version. A breaking change bumps it. See "Version negotiation".
 - `roomId` is 1 to 128 characters from `[A-Za-z0-9_.:-]`. See "Limits".
@@ -86,6 +89,9 @@ is for logs, and is kept short however bad the input was.
 | `too_many_rooms`      | a join over the limit per connection         | stays open |
 | `join_forbidden`      | `onJoin` refused, see Authorization          | stays open |
 | `emit_forbidden`      | `onEmit` refused, see Authorization          | stays open |
+| `queue_full`          | a moderated emit, and the queue is full      | stays open |
+| `moderate_forbidden`  | a decision from someone who is no moderator  | stays open |
+| `not_pending`         | a decision on an event not in the queue      | stays open |
 | `replay_unavailable`  | see Ordering and replay                      | stays open |
 
 - `roomId` is set when the envelope was valid, so an application can tell which room an error
@@ -296,6 +302,13 @@ replaces it, or that `ts` never goes backwards (it follows the server's clock).
 Events whose type is marked `moderated` are not sequenced on emit. They enter a per-room queue
 visible to moderator connections. Approval sequences and fans them out like any other event,
 so ordering reflects the approval order, which is what audiences actually see.
+
+- A moderator gets the queue as `pending` frames: all of it right after `joined`, then each new
+  event as it comes in. `pending` has no `seq`, because the event has no place in the room yet.
+- A moderator answers with `moderate`. Once an event is approved or rejected, every moderator
+  gets `resolved` for it, so all of them see the same queue.
+- `id` is random and not a counter. A counter starts again when the server restarts, and a
+  click meant for the old event 5 could then approve a new event 5 that nobody has read.
 
 ### Scaling path
 
