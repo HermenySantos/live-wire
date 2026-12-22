@@ -91,6 +91,24 @@ Server to client:
 - Rooms keep their counter and buffer for a grace period after the last member leaves, so a
   room that empties during a network blip does not restart at 1.
 
+### Reconnect
+
+- The client replaces a dropped socket until the application calls `close()`, whatever the
+  close code, including when the very first attempt fails. There is no attempt limit.
+- The wait before attempt `n` is random between 0 and `min(10 s, 1 s * 2^(n - 1))` (full
+  jitter), so an audience that dropped together does not come back together. The 10 second
+  cap is well under the server's 30 second room grace period, so rooms survive short outages.
+- The backoff resets only after a connection has stayed open for the maximum delay. A server
+  that accepts connections and then drops them is not hit at the shortest delay forever.
+- On open, the client first sends `join` for every room the application has joined and not
+  left, with `sinceSeq = lastSeq`. Only then does it report `open`, so emits follow the joins.
+- Joins made while offline wait for the connection. Emits throw: a queue would need a bound
+  and an expiry, and only the application knows whether a late event still makes sense. An
+  emit sent just before a drop may or may not have arrived, because emits are not
+  acknowledged.
+- The client reacts to the socket's `close` event. A connection that dies silently is noticed
+  only when the operating system or browser gives up on it. Heartbeats are not in v0 yet.
+
 ### Back-pressure
 
 - The server checks each socket's `bufferedAmount` before sending. Above a high-water mark the
@@ -136,6 +154,10 @@ application code is identical at every stage.
 
 ## Open questions
 
+- A room's `seq` restarts at 1 when the server restarts or its grace period ends. If the new
+  count passes a client's `lastSeq` before it reconnects, the server replays from the new
+  sequence and the client misses its start without a `replay_unavailable`. A room epoch id in
+  `joined` and `join` would detect this.
 - Owner-per-room versus Redis `INCR` for sequencing in stage 2. Decide in week 9 with data.
 - Should the client expose an async iterator API alongside `on`?
 - How should authorization hook into `join` and `emit`: a server callback, or signed room
