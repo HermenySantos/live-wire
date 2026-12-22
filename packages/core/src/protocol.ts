@@ -19,10 +19,22 @@ export const roomIdSchema = z
 const version = z.literal(PROTOCOL_VERSION);
 const eventType = z.string().min(1).max(64);
 const seq = z.number().int().nonnegative();
+/**
+ * Names one run of a room's `seq` counter. A room that is created again, after a server
+ * restart or its grace period, counts from 1 under a new epoch. Opaque: only compare it.
+ */
+const epoch = z.string().min(1).max(64);
 
 /** Messages a client sends to the server. */
 export const clientMessageSchema = z.discriminatedUnion("kind", [
-  z.object({ v: version, kind: z.literal("join"), roomId: roomIdSchema, sinceSeq: seq.optional() }),
+  /** `epoch` is the one `sinceSeq` was seen under. It has no meaning without `sinceSeq`. */
+  z.object({
+    v: version,
+    kind: z.literal("join"),
+    roomId: roomIdSchema,
+    sinceSeq: seq.optional(),
+    epoch: epoch.optional(),
+  }),
   z.object({ v: version, kind: z.literal("leave"), roomId: roomIdSchema }),
   z.object({
     v: version,
@@ -54,8 +66,17 @@ export const serverMessageSchema = z.discriminatedUnion("kind", [
     type: eventType,
     data: z.unknown(),
   }),
-  /** Sent after a join. `seq` is the last sequence number issued in the room. */
-  z.object({ v: version, kind: z.literal("joined"), roomId: roomIdSchema, seq }),
+  /**
+   * Sent after a join. `seq` is the last sequence number issued in the room. The server
+   * always sends `epoch`; it is optional so that adding it did not break protocol version 1.
+   */
+  z.object({
+    v: version,
+    kind: z.literal("joined"),
+    roomId: roomIdSchema,
+    seq,
+    epoch: epoch.optional(),
+  }),
   z.object({ v: version, kind: z.literal("left"), roomId: roomIdSchema }),
   /**
    * The server chose not to send this connection the events `fromSeq` to `toSeq` (both
@@ -87,7 +108,7 @@ export type EventEnvelope<E extends EventMap, K extends EventName<E> = EventName
     readonly v: typeof PROTOCOL_VERSION;
     readonly kind: "event";
     readonly roomId: string;
-    /** Per-room, strictly increasing, starts at 1. */
+    /** Per-room, strictly increasing, starts at 1 in each epoch of the room. */
     readonly seq: number;
     /** Server time in epoch milliseconds when the event was sequenced. */
     readonly ts: number;

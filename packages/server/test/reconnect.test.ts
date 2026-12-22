@@ -5,6 +5,7 @@ import {
   createLiveWireClient,
   type LiveWireClient,
   type ResyncNeeded,
+  type WebSocketConstructor,
 } from "@live-wire/client";
 import { defineEvents } from "@live-wire/core";
 import { afterEach, describe, expect, it } from "vitest";
@@ -18,7 +19,7 @@ type Events = typeof events.schemas;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A live-wire server on an HTTP server we own, so tests can cut its TCP sockets. */
-async function startHost(port = 0) {
+async function startHost(port = 0, roomGraceMs = 30_000) {
   const http: HttpServer = createServer();
   const sockets = new Set<Socket>();
   http.on("connection", (socket) => {
@@ -26,7 +27,11 @@ async function startHost(port = 0) {
     socket.on("close", () => sockets.delete(socket));
   });
   await new Promise<void>((resolve) => http.listen(port, "127.0.0.1", resolve));
-  const server: LiveWireServer<Events> = await createLiveWireServer({ events, server: http });
+  const server: LiveWireServer<Events> = await createLiveWireServer({
+    events,
+    server: http,
+    roomGraceMs,
+  });
   return {
     server,
     port: (http.address() as AddressInfo).port,
@@ -41,6 +46,17 @@ async function startHost(port = 0) {
   };
 }
 
+/** A `ws` socket whose network can be switched off, so a client stays away until told. */
+function switchableNetwork() {
+  const network = { online: true };
+  class SwitchableSocket extends WebSocket {
+    constructor(url: string) {
+      super(network.online ? url : "ws://127.0.0.1:1"); // nothing listens on port 1
+    }
+  }
+  return { network, SwitchableSocket };
+}
+
 describe("reconnect with real sockets", () => {
   const cleanups: Array<() => unknown> = [];
 
@@ -48,11 +64,11 @@ describe("reconnect with real sockets", () => {
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   });
 
-  function connect(port: number) {
+  function connect(port: number, WebSocketImpl: WebSocketConstructor = WebSocket) {
     const client: LiveWireClient<Events> = createLiveWireClient({
       url: `ws://127.0.0.1:${port}`,
       events,
-      WebSocket,
+      WebSocket: WebSocketImpl,
       reconnect: { baseDelayMs: 10, maxDelayMs: 50 },
     });
     cleanups.push(() => client.close());
@@ -101,6 +117,57 @@ describe("reconnect with real sockets", () => {
     await expect.poll(() => resyncs).toEqual([{ roomId: "stage", seq: 0 }]);
     second.server.broadcast("stage", "tick", { n: 1 });
     await expect.poll(() => seen).toEqual([1, 2, 3, 1]);
+  });
+
+  it("asks for a resync when a restarted room has already passed the client's last seq", async () => {
+    const first = await startHost();
+    const { network, SwitchableSocket } = switchableNetwork();
+    const { client, seen, resyncs } = connect(first.port, SwitchableSocket);
+    await client.join("stage");
+    for (let n = 1; n <= 3; n++) first.server.broadcast("stage", "tick", { n });
+    await expect.poll(() => seen).toEqual([1, 2, 3]);
+
+    network.online = false;
+    await first.stop();
+    const second = await startHost(first.port);
+    cleanups.push(() => second.stop());
+    // Someone else returns first and the room gets busy: its new seq 5 is past the old 3.
+    await connect(second.port).client.join("stage");
+    for (let n = 1; n <= 5; n++) second.server.broadcast("stage", "tick", { n });
+
+    network.online = true;
+    await expect.poll(() => second.server.roomSize("stage")).toBe(2);
+    second.server.broadcast("stage", "tick", { n: 6 });
+    await expect.poll(() => seen.at(-1)).toBe(6);
+    // Not 4 and 5: replaying those would hide that the new 1 to 3 were missed.
+    expect(seen).toEqual([1, 2, 3, 6]);
+    expect(resyncs).toEqual([{ roomId: "stage", seq: 5 }]);
+  });
+
+  it("asks for a resync when the room expired and was recreated while the client was away", async () => {
+    const host = await startHost(0, 20);
+    cleanups.push(() => host.stop());
+    const { network, SwitchableSocket } = switchableNetwork();
+    const { client, seen, resyncs } = connect(host.port, SwitchableSocket);
+    await client.join("stage");
+    for (let n = 1; n <= 3; n++) host.server.broadcast("stage", "tick", { n });
+    await expect.poll(() => seen).toEqual([1, 2, 3]);
+
+    network.online = false;
+    host.kill();
+    await expect.poll(() => host.server.roomSize("stage")).toBe(0);
+    // A room in its grace period still issues seqs. Once it is gone, broadcast returns 0.
+    await pause(60);
+    expect(host.server.broadcast("stage", "tick", { n: 0 })).toBe(0);
+    await connect(host.port).client.join("stage");
+    for (let n = 1; n <= 5; n++) host.server.broadcast("stage", "tick", { n });
+
+    network.online = true;
+    await expect.poll(() => host.server.roomSize("stage")).toBe(2);
+    host.server.broadcast("stage", "tick", { n: 6 });
+    await expect.poll(() => seen.at(-1)).toBe(6);
+    expect(seen).toEqual([1, 2, 3, 6]);
+    expect(resyncs).toEqual([{ roomId: "stage", seq: 5 }]);
   });
 
   it("connects once a server that was down at startup comes up", async () => {
