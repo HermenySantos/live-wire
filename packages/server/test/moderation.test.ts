@@ -225,6 +225,61 @@ describe("moderation", () => {
     expect(server.metrics().slowDisconnects).toBe(0);
   });
 
+  it("reports every step for an audit log, with who sent it and who decided", async () => {
+    const log: unknown[] = [];
+    let time = 100;
+    await start({
+      now: () => time,
+      onModeration: ({ submittedBy, ...record }) => {
+        const decidedBy = "decidedBy" in record ? record.decidedBy.url : undefined;
+        log.push({ ...record, submittedBy: submittedBy.url, decidedBy });
+      },
+    });
+    const [ann, mod] = [await join("ann"), await join("mod")];
+    ann.client.emit("r", "question", { text: "a" });
+    ann.client.emit("r", "question", { text: "b" });
+    ann.client.emit("r", "cheer", { text: "not moderated" });
+    await expect.poll(mod.waiting).toEqual(["a", "b"]);
+    const [a, b] = ["a", "b"].map(mod.find);
+    time = 200;
+    mod.client.reject("r", a ?? "");
+    mod.client.approve("r", b ?? "");
+    await expect.poll(mod.waiting).toEqual([]);
+
+    const about = (id: string | undefined, text: string) => ({
+      roomId: "r",
+      id,
+      type: "question",
+      data: { text },
+      submittedBy: "/?user=ann",
+    });
+    const decided = { at: 200, decidedBy: "/?user=mod" };
+    expect(log).toEqual([
+      { ...about(a, "a"), action: "submitted", at: 100 },
+      { ...about(b, "b"), action: "submitted", at: 100 },
+      { ...about(a, "a"), ...decided, action: "rejected" },
+      { ...about(b, "b"), ...decided, action: "approved", seq: 2 },
+    ]);
+  });
+
+  it("carries on when the audit log fails, and reports the failure", async () => {
+    const failures: unknown[] = [];
+    const down = new Error("disk full");
+    await start({
+      onModeration: ({ action }) => {
+        if (action === "submitted") throw down;
+        return Promise.reject(down);
+      },
+      onHookError: (error) => failures.push(error),
+    });
+    const [ann, mod] = [await join("ann"), await join("mod")];
+    ann.client.emit("r", "question", { text: "why?" });
+    await expect.poll(mod.waiting).toEqual(["why?"]);
+    mod.client.approve("r", mod.find("why?"));
+    await expect.poll(() => ann.heard).toEqual(["1:why?"]);
+    await expect.poll(() => failures).toEqual([down, down]);
+  });
+
   it("lets the server broadcast a moderated event directly", async () => {
     await start();
     const ann = await join("ann");
