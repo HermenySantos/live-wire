@@ -45,6 +45,11 @@ export interface RejoinReport {
   readonly epochChanged: boolean;
   /** Events the client missed: `roomSeq - sinceSeq`. Negative when `sinceSeq` is ahead. */
   readonly missed: number;
+  /**
+   * Age in ms of the oldest event the client missed, which is how far back in time the replay
+   * had to reach. Undefined when it missed nothing, and when that event is not in the buffer.
+   */
+  readonly missedForMs: number | undefined;
   readonly outcome: "replayed" | "unavailable";
   /**
    * Frames in the replay, sent as fast as the client reads them. 0 when the client was
@@ -244,16 +249,9 @@ export async function createLiveWireServer<E extends EventMap>(
     const room = rooms.get(roomId);
     if (!room) return 0;
     const seq = rooms.nextSeq(room);
-    const frame = encode({
-      v: PROTOCOL_VERSION,
-      kind: "event",
-      roomId,
-      seq,
-      ts: now(),
-      type,
-      data,
-    });
-    room.replay.push(seq, frame);
+    const ts = now();
+    const frame = encode({ v: PROTOCOL_VERSION, kind: "event", roomId, seq, ts, type, data });
+    room.replay.push(seq, frame, ts);
     const event = { roomId, seq, type, policy: events.delivery(type), frame };
     for (const member of room.members) member.outbox.deliver(event);
     return seq;
@@ -325,14 +323,14 @@ export async function createLiveWireServer<E extends EventMap>(
           roomId: room.id,
         });
       }
-      // TODO(load-test, week 8): also report the gap in time (now minus the ts of the
-      // last frame the client saw) once the time bound on the buffer is decided.
+      const missedSince = canReplay ? room.replay.timeOf(message.sinceSeq + 1) : undefined;
       options.onRejoin?.({
         roomId: room.id,
         sinceSeq: message.sinceSeq,
         roomSeq: room.seq,
         epochChanged,
         missed,
+        missedForMs: missedSince === undefined ? undefined : now() - missedSince,
         outcome: canReplay ? "replayed" : "unavailable",
         replayed: canReplay ? missed : 0,
         oldestSeq: room.replay.oldestSeq,

@@ -5,6 +5,8 @@
 export class ReplayBuffer {
   readonly #capacity: number;
   readonly #frames: string[] = [];
+  /** When each frame was sequenced, in the same slots as `#frames`. */
+  readonly #times: number[] = [];
   /** Once the buffer is full, the slot of the oldest frame, which the next push overwrites. */
   #next = 0;
   #lastSeq = 0;
@@ -25,12 +27,14 @@ export class ReplayBuffer {
     return this.size === 0 ? undefined : this.#lastSeq - this.size + 1;
   }
 
-  /** Store the frame for `seq`. Seqs must arrive in order with no gaps. */
-  push(seq: number, frame: string): void {
+  /** Store the frame for `seq`, issued at `ts`. Seqs must arrive in order with no gaps. */
+  push(seq: number, frame: string, ts: number): void {
     if (this.#frames.length < this.#capacity) {
       this.#frames.push(frame);
+      this.#times.push(ts);
     } else {
       this.#frames[this.#next] = frame;
+      this.#times[this.#next] = ts;
       this.#next = (this.#next + 1) % this.#capacity;
     }
     this.#lastSeq = seq;
@@ -38,10 +42,21 @@ export class ReplayBuffer {
 
   /** The frame for `seq`, or undefined if it was evicted or not issued yet. */
   get(seq: number): string | undefined {
+    const slot = this.#slot(seq);
+    return slot === undefined ? undefined : this.#frames[slot];
+  }
+
+  /** When the frame for `seq` was issued, or undefined if it is not held. */
+  timeOf(seq: number): number | undefined {
+    const slot = this.#slot(seq);
+    return slot === undefined ? undefined : this.#times[slot];
+  }
+
+  #slot(seq: number): number | undefined {
     const oldestSeq = this.oldestSeq;
     if (oldestSeq === undefined || seq < oldestSeq || seq > this.#lastSeq) return undefined;
     // Until the buffer is full, #next is 0 and the oldest frame is in slot 0.
-    return this.#frames[(this.#next + seq - oldestSeq) % this.size];
+    return (this.#next + seq - oldestSeq) % this.size;
   }
 
   /**

@@ -236,8 +236,8 @@ replaces it, or that `ts` never goes backwards (it follows the server's clock).
   end. This is what lets a server add an event type while older clients are connected.
 - A client never surfaces `replay_unavailable` as a failure. It tells the application to
   resync, moves its `lastSeq` to the `joined` seq and keeps delivering live events.
-- The server reports every `join` with `sinceSeq` (events missed, outcome, whether the epoch
-  changed, oldest buffered seq) through an optional hook, so the replay window can be sized
+- The server reports every `join` with `sinceSeq` (events missed, age of the oldest one,
+  outcome, whether the epoch changed, oldest buffered seq) through an optional hook, so the replay window can be sized
   from real rejoin gaps.
 - Rooms keep their counter and buffer for a grace period after the last member leaves, so a
   room that empties during a network blip does not restart at 1.
