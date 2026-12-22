@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { z } from "zod";
-import { defineEvents, type EventData } from "../src/index.ts";
+import { defineEvents, type EventData, MAX_PAYLOAD_DEPTH } from "../src/index.ts";
 
 const events = defineEvents({
   vote: z.object({ optionId: z.string().min(1) }),
@@ -23,6 +23,13 @@ describe("defineEvents", () => {
     const result = events.parse("vote", { optionId: "" });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.message).toMatch(/optionId|too_small|>=1/);
+  });
+
+  it("limits how deep a payload may nest, whatever the schema allows", () => {
+    const { parse } = defineEvents({ note: z.unknown() });
+    const nested = (levels: number): unknown => (levels === 0 ? 1 : { child: nested(levels - 1) });
+    expect(parse("note", nested(MAX_PAYLOAD_DEPTH)).ok).toBe(true);
+    expect(parse("note", nested(MAX_PAYLOAD_DEPTH + 1)).ok).toBe(false);
   });
 
   it("rejects an empty event map", () => {

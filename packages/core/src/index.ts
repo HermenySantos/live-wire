@@ -14,6 +14,7 @@ export {
   type EventName,
   type EventOptions,
   type EventRegistry,
+  MAX_PAYLOAD_DEPTH,
   type PayloadResult,
 } from "./events.ts";
 export {
