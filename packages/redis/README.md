@@ -3,6 +3,10 @@
 Run [`@live-wire/server`](https://github.com/HermenySantos/live-wire/tree/main/packages/server) in several processes. A room can have members on all of them,
 with one order of events, one replay buffer and one moderation queue.
 
+```sh
+npm install @live-wire/redis @live-wire/server @live-wire/core zod
+```
+
 ```ts
 import { redisAdapter } from "@live-wire/redis";
 import { createLiveWireServer } from "@live-wire/server";

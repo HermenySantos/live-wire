@@ -1,0 +1,64 @@
+{
+  "name": "@live-wire/react",
+  "version": "0.0.0",
+  "description": "React hooks for live-wire: typed live events, rooms, connection status and moderation.",
+  "keywords": [
+    "websocket",
+    "realtime",
+    "typescript",
+    "live-wire",
+    "react",
+    "hooks"
+  ],
+  "homepage": "https://github.com/HermenySantos/live-wire/tree/main/packages/react#readme",
+  "bugs": "https://github.com/HermenySantos/live-wire/issues",
+  "license": "MIT",
+  "author": "Hermenegildo Santos",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HermenySantos/live-wire.git",
+    "directory": "packages/react"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "pnpm build"
+  },
+  "dependencies": {
+    "@live-wire/client": "workspace:^",
+    "@live-wire/core": "workspace:^"
+  },
+  "peerDependencies": {
+    "react": ">=18",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "^10.4.0",
+    "@testing-library/react": "^16.3.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "happy-dom": "^21.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "zod": "^4.1.0"
+  }
+}

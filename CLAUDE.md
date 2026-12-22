@@ -20,8 +20,10 @@ several servers is in `docs/design/0002-redis.md` and `docs/design/0003-nats.md`
   same rule.
 - `packages/client`: browser-first client. Uses the WHATWG WebSocket API only, never `ws`
   directly (tests inject `ws`).
+- `packages/react`: hooks over `client`. All room bookkeeping is in `room-store.ts`. Supports React 18.
 - `packages/loadtest`: load-test harness, not published. Results are in `docs/load-test.md`.
 - `examples/live-poll`: runnable end-to-end example.
+- `examples/live-qa`: React page and server for a moderated Q&A.
 - `examples/replay`: a client drops, misses events and rejoins with `sinceSeq`.
 
 Packages export TypeScript sources directly (`exports: ./src/index.ts`), so nothing has to be built
@@ -37,6 +39,7 @@ to develop. What goes to npm is built with `tsc` and uses `publishConfig.exports
 - `pnpm format`: Biome format and safe lint fixes.
 - `pnpm example:poll`: run the poll example.
 - `pnpm example:replay`: run the replay demo.
+- `pnpm example:qa`: serve the live Q&A page.
 - `pnpm loadtest <test>`: load test a server on this machine. See `packages/loadtest/README.md`.
 
 ## Conventions

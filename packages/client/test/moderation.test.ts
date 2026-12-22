@@ -70,6 +70,23 @@ describe("moderating client", () => {
     expect(queues).toEqual([]);
   });
 
+  it("gives the current queue on request, as the same array until it changes", () => {
+    const { client, socket } = setup();
+    expect(client.pending("r")).toBeUndefined();
+    socket.receive(joined({ moderator: true }));
+    expect(client.pending("r")).toEqual([]);
+    socket.receive(pending("a"));
+    const before = client.pending("r");
+    expect(before?.map(({ id }) => id)).toEqual(["a"]);
+    socket.receive(frame("resolved", { id: "unknown" }));
+    expect(client.pending("r")).toBe(before);
+    socket.receive(pending("b"));
+    expect(before).toHaveLength(1);
+    expect(client.pending("r")).toHaveLength(2);
+    socket.receive(joined());
+    expect(client.pending("r")).toBeUndefined();
+  });
+
   it("sends decisions, and removes the event only when the server says so", () => {
     const { client, socket, queues } = setup();
     socket.receive(joined({ moderator: true }));

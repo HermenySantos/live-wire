@@ -145,6 +145,11 @@ export interface LiveWireClient<E extends EventMap> {
    */
   isModerator(roomId: string): boolean;
   /**
+   * What waits in the room's moderation queue now, oldest first, or undefined if this client is
+   * not a moderator there. The same array until the queue changes, so it can be compared.
+   */
+  pending(roomId: string): readonly PendingEvent<E>[] | undefined;
+  /**
    * Called with the room's whole moderation queue on every change, for moderators only. After
    * a join or reconnect the queue is empty first and then fills up one event at a time, so
    * draw at most once per frame. Returns an unsubscribe function.
@@ -211,13 +216,15 @@ export function createLiveWireClient<E extends EventMap>(
   const pendingJoins = new Map<string, JoinWaiter[]>();
   /** Rooms the app has joined and not left. Rejoined every time the connection opens. */
   const wantedRooms = new Set<string>();
+  /** Rooms left on this connection, with how many `left` answers are still to come. */
+  const leaving = new Map<string, number>();
   const seqByRoom = new Map<string, number>();
   /** The epoch each seq in `seqByRoom` was issued under. */
   const epochByRoom = new Map<string, string>();
   /** The seq from the latest `joined` per room, so `replay_unavailable` knows where live resumes. */
   const joinedSeqByRoom = new Map<string, number>();
-  /** The moderation queue of each room this client moderates, by event id, oldest first. */
-  const pendingByRoom = new Map<string, Map<string, PendingEvent<E>>>();
+  /** The moderation queue of each room this client moderates, oldest first. Never mutated. */
+  const pendingByRoom = new Map<string, readonly PendingEvent<E>[]>();
   const pendingHandlers = new Set<(queue: PendingQueue<E>) => void>();
   /** Rooms with a gap-triggered rejoin in flight, so a burst of gaps sends one request. */
   const replaying = new Set<string>();
@@ -268,6 +275,7 @@ export function createLiveWireClient<E extends EventMap>(
       case "reconnecting":
         // Whatever was in flight on the old socket is gone: a gap replay, or a `left`.
         replaying.clear();
+        leaving.clear();
         for (const roomId of [...seqByRoom.keys(), ...pendingJoins.keys()]) {
           if (!wantedRooms.has(roomId)) dropRoom(roomId, leftBeforeJoined(roomId));
         }
@@ -294,14 +302,26 @@ export function createLiveWireClient<E extends EventMap>(
   }
 
   function reportPending(roomId: string): void {
-    const items = [...(pendingByRoom.get(roomId)?.values() ?? [])];
+    const items = pendingByRoom.get(roomId) ?? [];
     for (const handler of pendingHandlers) handler({ roomId, items });
   }
 
   function addPending(envelope: PendingEnvelope<E>): void {
     const { roomId, id, ts, type, data } = envelope;
+    const queue = pendingByRoom.get(roomId);
+    if (!queue || queue.some((item) => item.id === id)) return;
     // `data` was matched to `type` by the decoder, which TypeScript cannot follow here.
-    pendingByRoom.get(roomId)?.set(id, { id, ts, type, data } as PendingEvent<E>);
+    pendingByRoom.set(roomId, [...queue, { id, ts, type, data } as PendingEvent<E>]);
+    reportPending(roomId);
+  }
+
+  function removePending(roomId: string, id: string): void {
+    const queue = pendingByRoom.get(roomId);
+    if (!queue?.some((item) => item.id === id)) return;
+    pendingByRoom.set(
+      roomId,
+      queue.filter((item) => item.id !== id),
+    );
     reportPending(roomId);
   }
 
@@ -366,6 +386,22 @@ export function createLiveWireClient<E extends EventMap>(
     return true;
   }
 
+  /**
+   * True if the app left the room and joined it again, and the server has not come to that yet.
+   * What it sends until its `left` belongs to the earlier membership.
+   */
+  function isStale(roomId: string | undefined): boolean {
+    return roomId !== undefined && leaving.has(roomId) && wantedRooms.has(roomId);
+  }
+
+  function handleLeft(roomId: string): void {
+    const left = leaving.get(roomId) ?? 0;
+    if (left > 1) leaving.set(roomId, left - 1);
+    else leaving.delete(roomId);
+    // If the app has joined again, the room's position is already that of the new join.
+    if (left === 0 || !wantedRooms.has(roomId)) forgetRoom(roomId);
+  }
+
   function dispatch(envelope: EventEnvelope<E>): void {
     if (!advance(envelope.roomId, envelope.seq)) return;
     const meta: EventMeta = { roomId: envelope.roomId, seq: envelope.seq, ts: envelope.ts };
@@ -376,6 +412,7 @@ export function createLiveWireClient<E extends EventMap>(
     const decoded = decodeServerMessage(events, toText(data));
     if (!decoded.ok) {
       const { code, message, roomId, seq } = decoded.error;
+      if (isStale(roomId)) return;
       // An event this client cannot read, for example a type newer than the client, still
       // has a place in the room. Left out, it would look like a gap, and its replay would
       // fail the same way, over and over.
@@ -389,6 +426,7 @@ export function createLiveWireClient<E extends EventMap>(
       return;
     }
     const message = decoded.value;
+    if (message.kind !== "left" && isStale(message.roomId)) return;
     switch (message.kind) {
       case "event":
         dispatch(message);
@@ -401,7 +439,7 @@ export function createLiveWireClient<E extends EventMap>(
         if (message.epoch !== undefined) epochByRoom.set(message.roomId, message.epoch);
         // Every join is a fresh decision about the role, and the server sends the queue again.
         const wasModerator = pendingByRoom.delete(message.roomId);
-        if (message.moderator) pendingByRoom.set(message.roomId, new Map());
+        if (message.moderator) pendingByRoom.set(message.roomId, []);
         if (message.moderator || wasModerator) reportPending(message.roomId);
         const waiters = pendingJoins.get(message.roomId) ?? [];
         pendingJoins.delete(message.roomId);
@@ -420,10 +458,10 @@ export function createLiveWireClient<E extends EventMap>(
         addPending(message);
         return;
       case "resolved":
-        if (pendingByRoom.get(message.roomId)?.delete(message.id)) reportPending(message.roomId);
+        removePending(message.roomId, message.id);
         return;
       case "left":
-        forgetRoom(message.roomId);
+        handleLeft(message.roomId);
         return;
       case "error": {
         const joinedSeq = message.roomId ? joinedSeqByRoom.get(message.roomId) : undefined;
@@ -484,6 +522,8 @@ export function createLiveWireClient<E extends EventMap>(
         const waiters = pendingJoins.get(roomId) ?? [];
         waiters.push({ resolve, reject });
         pendingJoins.set(roomId, waiters);
+        // Joining right after leaving starts over, instead of resuming where the app was.
+        if (leaving.has(roomId) && !wantedRooms.has(roomId)) forgetRoom(roomId);
         wantedRooms.add(roomId);
         if (!seqByRoom.has(roomId) && joinOptions.sinceSeq !== undefined) {
           // Start from the caller's snapshot so the replayed events are delivered.
@@ -499,6 +539,7 @@ export function createLiveWireClient<E extends EventMap>(
       wantedRooms.delete(roomId);
       if (connection.isOpen) {
         sendRaw({ v: PROTOCOL_VERSION, kind: "leave", roomId });
+        leaving.set(roomId, (leaving.get(roomId) ?? 0) + 1);
         return;
       }
       // The server already dropped this client from the room along with the socket.
@@ -537,6 +578,9 @@ export function createLiveWireClient<E extends EventMap>(
     },
     isModerator(roomId) {
       return pendingByRoom.has(roomId);
+    },
+    pending(roomId) {
+      return pendingByRoom.get(roomId);
     },
     onPending(handler) {
       pendingHandlers.add(handler);

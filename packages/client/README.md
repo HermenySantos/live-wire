@@ -1,6 +1,26 @@
 # @live-wire/client
 
-Typed browser client: `join`, `emit`, `on`, sequence tracking, replay, reconnect and moderation.
+Typed browser client for [live-wire](https://github.com/HermenySantos/live-wire): `join`, `emit`,
+`on`, sequence tracking, replay, reconnect and moderation. With React, use it through
+[`@live-wire/react`](https://github.com/HermenySantos/live-wire/tree/main/packages/react).
+
+```sh
+npm install @live-wire/client @live-wire/core zod
+```
+
+```ts
+import { createLiveWireClient } from "@live-wire/client";
+import { events } from "./schema"; // made with defineEvents, the same as on the server
+
+const client = createLiveWireClient({ url: "wss://example.com/live", events });
+
+client.on("results", ({ total }, { roomId, seq }) => render(total));
+await client.join("poll:1");
+client.emit("poll:1", "vote", { option: "tabs" }); // checked against the schema
+```
+
+Node 20 has no `WebSocket`. Pass one there: `createLiveWireClient({ url, events, WebSocket })`, with
+`WebSocket` from `ws`.
 
 ## Connection behavior
 
@@ -20,6 +40,7 @@ Typed browser client: `join`, `emit`, `on`, sequence tracking, replay, reconnect
 
 - `client.onPending(({ roomId, items }) => ...)` gives a moderator the whole queue on every
   change. `client.approve(roomId, id)` and `client.reject(roomId, id)` decide an event.
+- `client.pending(roomId)` is that queue at any moment, or undefined if this client is no moderator.
 - `client.isModerator(roomId)` says whether the server gave this client the role.
 - The sender is not told that an event waits or was rejected. Use `events.moderated(type)` to
   show "waiting for approval" after an emit.
