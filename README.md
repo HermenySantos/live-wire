@@ -286,7 +286,8 @@ room expires. The full design, including ordering, replay, back-pressure and mod
 - [x] Redis pub/sub adapter for multiple Node processes
 - [x] NATS JetStream adapter, and [a comparison](./docs/choosing-an-adapter.md) of memory, Redis and NATS
 - [ ] Scaling write-up
-- [ ] Published packages on npm with ESM builds
+- [x] ESM builds of every package, tested as an outside project installs them
+- [ ] First [release](./docs/releasing.md) on npm
 
 Week by week plan: [ROADMAP.md](./ROADMAP.md).
 

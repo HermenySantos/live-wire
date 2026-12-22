@@ -1,6 +1,6 @@
 # @live-wire/redis
 
-Run [`@live-wire/server`](../server) in several processes. A room can have members on all of them,
+Run [`@live-wire/server`](https://github.com/HermenySantos/live-wire/tree/main/packages/server) in several processes. A room can have members on all of them,
 with one order of events, one replay buffer and one moderation queue.
 
 ```ts
@@ -39,8 +39,8 @@ sessions are not needed: a client that reconnects to another server gets what it
 - Redis Cluster is not supported yet.
 
 The design, what happens when Redis loses data, and the limits are in
-[ADR 0002](../../docs/design/0002-redis.md). Numbers are in
-[the load test](../../docs/load-test.md#several-processes-with-redis).
+[ADR 0002](https://github.com/HermenySantos/live-wire/blob/main/docs/design/0002-redis.md). Numbers are in
+[the load test](https://github.com/HermenySantos/live-wire/blob/main/docs/load-test.md#several-processes-with-redis).
 
 ## Tests
 
