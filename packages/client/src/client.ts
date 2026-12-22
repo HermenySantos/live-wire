@@ -54,6 +54,12 @@ export interface JoinOptions {
    * always rejoins from its own `lastSeq`, so a lower value cannot cause duplicates.
    */
   readonly sinceSeq?: number;
+  /**
+   * The room epoch `sinceSeq` belongs to, from `client.epoch(roomId)`. Save the two together.
+   * Without it, a `sinceSeq` from before a server restart can pass for a current one and
+   * events are missed with no resync.
+   */
+  readonly epoch?: string;
 }
 
 /** The server could not replay the events a rejoin asked for. */
@@ -100,6 +106,12 @@ export interface LiveWireClient<E extends EventMap> {
   onResync(handler: (resync: ResyncNeeded) => void): () => void;
   /** Highest seq seen for a room, or 0. Used for gap detection and replay. */
   lastSeq(roomId: string): number;
+  /**
+   * Which run of the room's seq counter `lastSeq` belongs to, or undefined before the first
+   * join is confirmed. Rejoins send it automatically. You only need it to save a position
+   * for `join(roomId, { sinceSeq, epoch })` in a new client.
+   */
+  epoch(roomId: string): string | undefined;
   /** Close for good. Stops reconnecting and rejects joins still waiting for an answer. */
   close(): void;
 }
@@ -141,6 +153,8 @@ export function createLiveWireClient<E extends EventMap>(
   /** Rooms the app has joined and not left. Rejoined every time the connection opens. */
   const wantedRooms = new Set<string>();
   const seqByRoom = new Map<string, number>();
+  /** The epoch each seq in `seqByRoom` was issued under. */
+  const epochByRoom = new Map<string, string>();
   /** The seq from the latest `joined` per room, so `replay_unavailable` knows where live resumes. */
   const joinedSeqByRoom = new Map<string, number>();
   /** Rooms with a gap-triggered rejoin in flight, so a burst of gaps sends one request. */
@@ -171,7 +185,7 @@ export function createLiveWireClient<E extends EventMap>(
       case "open":
         // Rejoin before the app hears about it, so an emit from a status handler reaches the
         // server after the join it depends on.
-        for (const roomId of wantedRooms) sendJoin(roomId, seqByRoom.get(roomId));
+        for (const roomId of wantedRooms) sendJoin(roomId);
         markReady();
         break;
       case "reconnecting":
@@ -196,6 +210,7 @@ export function createLiveWireClient<E extends EventMap>(
 
   function forgetRoom(roomId: string): void {
     seqByRoom.delete(roomId);
+    epochByRoom.delete(roomId);
     joinedSeqByRoom.delete(roomId);
     replaying.delete(roomId);
   }
@@ -216,9 +231,17 @@ export function createLiveWireClient<E extends EventMap>(
     for (const handler of errorHandlers) handler(error);
   }
 
-  function sendJoin(roomId: string, sinceSeq: number | undefined): void {
-    const join = { v: PROTOCOL_VERSION, kind: "join", roomId } as const;
-    sendRaw(sinceSeq === undefined ? join : { ...join, sinceSeq });
+  /** Join from the last position seen in the room, or from now if there is none. */
+  function sendJoin(roomId: string): void {
+    const sinceSeq = seqByRoom.get(roomId);
+    const epoch = epochByRoom.get(roomId);
+    sendRaw({
+      v: PROTOCOL_VERSION,
+      kind: "join",
+      roomId,
+      ...(sinceSeq === undefined ? {} : { sinceSeq }),
+      ...(epoch === undefined ? {} : { epoch }),
+    });
   }
 
   /**
@@ -229,7 +252,7 @@ export function createLiveWireClient<E extends EventMap>(
     if (seq <= previous + 1) return false;
     if (!replaying.has(roomId) && connection.isOpen) {
       replaying.add(roomId);
-      sendJoin(roomId, previous);
+      sendJoin(roomId);
     }
     return true;
   }
@@ -261,6 +284,8 @@ export function createLiveWireClient<E extends EventMap>(
         replaying.delete(message.roomId);
         joinedSeqByRoom.set(message.roomId, message.seq);
         if (!seqByRoom.has(message.roomId)) seqByRoom.set(message.roomId, message.seq);
+        // If this is a new epoch, `replay_unavailable` is the next frame and moves the seq too.
+        if (message.epoch !== undefined) epochByRoom.set(message.roomId, message.epoch);
         const waiters = pendingJoins.get(message.roomId) ?? [];
         pendingJoins.delete(message.roomId);
         for (const { resolve } of waiters) resolve({ seq: message.seq });
@@ -330,9 +355,10 @@ export function createLiveWireClient<E extends EventMap>(
         if (!seqByRoom.has(roomId) && joinOptions.sinceSeq !== undefined) {
           // Start from the caller's snapshot so the replayed events are delivered.
           seqByRoom.set(roomId, joinOptions.sinceSeq);
+          if (joinOptions.epoch !== undefined) epochByRoom.set(roomId, joinOptions.epoch);
         }
         // Offline, the join goes out with the rest of `wantedRooms` when the socket opens.
-        if (connection.isOpen) sendJoin(roomId, seqByRoom.get(roomId));
+        if (connection.isOpen) sendJoin(roomId);
       });
     },
     leave(roomId) {
@@ -376,6 +402,9 @@ export function createLiveWireClient<E extends EventMap>(
     },
     lastSeq(roomId) {
       return seqByRoom.get(roomId) ?? 0;
+    },
+    epoch(roomId) {
+      return epochByRoom.get(roomId);
     },
     close() {
       connection.close();

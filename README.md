@@ -95,13 +95,18 @@ last `seq` it saw and gets what it missed, in order, before live events resume. 
 too old, it is told to resync instead of getting a partial replay:
 
 ```ts
-await client.join("poll:1", { sinceSeq: savedSeq }); // replays everything after savedSeq
+// Replays everything after savedSeq. Save client.lastSeq("poll:1") and client.epoch("poll:1")
+// together: seq starts again at 1 when the server restarts, and the epoch tells the runs apart.
+await client.join("poll:1", { sinceSeq: savedSeq, epoch: savedEpoch });
 
 client.onResync(({ roomId, seq }) => {
   // Too much was missed: reload the room's state from your own snapshot (at least as
   // fresh as seq). Live events after seq keep arriving.
 });
 ```
+
+A server restart also ends in a resync, because the room's buffer is gone. The same goes for a
+room that stayed empty past its grace period (30 seconds by default).
 
 A client that sees a gap in `seq` on a live connection rejoins on its own, and duplicates
 are dropped. See [`examples/replay`](./examples/replay).
@@ -164,8 +169,8 @@ Every frame is a versioned JSON envelope. Server events look like this:
 }
 ```
 
-`seq` is assigned by the server, strictly increasing per room. The full design, including
-ordering, replay and back-pressure, is in
+`seq` is assigned by the server, strictly increasing per room until the server restarts or the
+room expires. The full design, including ordering, replay and back-pressure, is in
 [ADR 0001](./docs/design/0001-architecture.md).
 
 ## Roadmap

@@ -28,16 +28,20 @@ describe("replay on rejoin", () => {
   }
 
   /** Join `roomId` and resolve once the `joined` frame has arrived. */
-  async function join(roomId: string, sinceSeq?: number): Promise<RawMember> {
+  async function join(roomId: string, sinceSeq?: number, epoch?: string): Promise<RawMember> {
     const socket = new WebSocket(`ws://127.0.0.1:${server.port}`);
     sockets.push(socket);
     const frames: unknown[] = [];
     socket.on("message", (data) => frames.push(JSON.parse(data.toString())));
     await new Promise((resolve) => socket.once("open", resolve));
-    const join = { v: PROTOCOL_VERSION, kind: "join", roomId };
-    socket.send(JSON.stringify(sinceSeq === undefined ? join : { ...join, sinceSeq }));
+    // JSON.stringify leaves out the fields that are undefined.
+    socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: "join", roomId, sinceSeq, epoch }));
     await expect.poll(() => frames.length).toBeGreaterThan(0);
     return { socket, frames };
+  }
+
+  function epochOf(member: RawMember): string {
+    return z.object({ epoch: z.string() }).parse(member.frames[0]).epoch;
   }
 
   function tick(count: number): void {
@@ -136,6 +140,45 @@ describe("replay on rejoin", () => {
     ]);
   });
 
+  it("keeps one epoch per room for as long as the room keeps its seq", async () => {
+    await start({ roomGraceMs: 100 });
+    const first = epochOf(await join("stage"));
+    expect(epochOf(await join("stage"))).toBe(first);
+    expect(epochOf(await join("backstage"))).not.toBe(first);
+    await leaveAll();
+
+    expect(epochOf(await join("stage"))).toBe(first);
+    await leaveAll();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(epochOf(await join("stage"))).not.toBe(first);
+  });
+
+  it("refuses to replay across epochs even when the seq fits, and reports why", async () => {
+    const reports: RejoinReport[] = [];
+    await start({ onRejoin: (report) => reports.push(report) });
+    const epoch = epochOf(await join("stage"));
+    tick(5);
+
+    const same = await join("stage", 3, epoch);
+    await expect.poll(() => same.frames.length).toBe(3);
+    expect(same.frames).toMatchObject([{ kind: "joined" }, { seq: 4 }, { seq: 5 }]);
+
+    // 3 can be replayed from and 5 looks caught up, but neither seq is from this room.
+    for (const sinceSeq of [3, 5]) {
+      const stale = await join("stage", sinceSeq, "from-before-the-restart");
+      await expect.poll(() => stale.frames.length).toBe(2);
+      expect(stale.frames).toMatchObject([
+        { kind: "joined", seq: 5, epoch },
+        { kind: "error", code: "replay_unavailable", roomId: "stage" },
+      ]);
+    }
+    expect(reports).toMatchObject([
+      { epochChanged: false, outcome: "replayed" },
+      { epochChanged: true, outcome: "unavailable", replayed: 0 },
+      { epochChanged: true, outcome: "unavailable", replayed: 0 },
+    ]);
+  });
+
   it("reports every rejoin gap through onRejoin", async () => {
     const reports: RejoinReport[] = [];
     await start({ replayBufferSize: 3, onRejoin: (report) => reports.push(report) });
@@ -147,7 +190,7 @@ describe("replay on rejoin", () => {
     await join("stage", 5);
 
     await expect.poll(() => reports.length).toBe(3);
-    const common = { roomId: "stage", roomSeq: 5, oldestSeq: 3 };
+    const common = { roomId: "stage", roomSeq: 5, epochChanged: false, oldestSeq: 3 };
     expect(reports).toEqual([
       { ...common, sinceSeq: 3, missed: 2, outcome: "replayed", replayed: 2 },
       { ...common, sinceSeq: 1, missed: 4, outcome: "unavailable", replayed: 0 },

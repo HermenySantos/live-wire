@@ -20,6 +20,12 @@ export interface RejoinReport {
   readonly sinceSeq: number;
   /** The room's seq when the join was accepted. */
   readonly roomSeq: number;
+  /**
+   * True if the client's seq is from before the room was created again (server restart or
+   * expired grace period). `missed` then compares two different counters, so ignore it. A
+   * larger replay buffer would not have helped.
+   */
+  readonly epochChanged: boolean;
   /** Events the client missed: `roomSeq - sinceSeq`. Negative when `sinceSeq` is ahead. */
   readonly missed: number;
   readonly outcome: "replayed" | "unavailable";
@@ -203,10 +209,19 @@ export async function createLiveWireServer<E extends EventMap>(
           // ADR 0001: `joined` always comes first, then the replay or `replay_unavailable`.
           // Live events that arrive during the replay wait their turn in the room's buffer.
           outbox.reset(room.id);
-          send({ v: PROTOCOL_VERSION, kind: "joined", roomId: room.id, seq: room.seq });
+          send({
+            v: PROTOCOL_VERSION,
+            kind: "joined",
+            roomId: room.id,
+            seq: room.seq,
+            epoch: room.epoch,
+          });
           if (message.sinceSeq === undefined) return;
           const missed = room.seq - message.sinceSeq;
-          const canReplay = room.replay.canReplayAfter(message.sinceSeq);
+          // A seq from another epoch can fit this room's range by accident. Without an epoch
+          // there is only the range to go by.
+          const epochChanged = message.epoch !== undefined && message.epoch !== room.epoch;
+          const canReplay = !epochChanged && room.replay.canReplayAfter(message.sinceSeq);
           if (canReplay) {
             outbox.replay(room.id, room.replay, message.sinceSeq);
           } else {
@@ -224,6 +239,7 @@ export async function createLiveWireServer<E extends EventMap>(
             roomId: room.id,
             sinceSeq: message.sinceSeq,
             roomSeq: room.seq,
+            epochChanged,
             missed,
             outcome: canReplay ? "replayed" : "unavailable",
             replayed: canReplay ? missed : 0,
