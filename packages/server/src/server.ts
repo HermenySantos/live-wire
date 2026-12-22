@@ -166,6 +166,11 @@ export async function createLiveWireServer<E extends EventMap>(
   }
 
   wss.on("connection", (socket) => {
+    // `ws` reports a frame it refuses (too large, or not valid WebSocket) as an `error`, then
+    // closes this socket with the matching code. With no listener, Node would throw and one
+    // bad client would take the whole server down. `close` does the cleanup.
+    socket.on("error", () => {});
+
     const outbox = new Outbox(socket, highWaterMarkBytes, counters);
     const connection: Connection = { outbox, rooms: new Set() };
     connections.add(connection);
