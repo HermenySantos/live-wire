@@ -8,7 +8,7 @@ Zod. The server and the browser both get full type safety and runtime validation
 hand-written message types and no drift between the two ends of the wire.
 
 > **Status: early.** Roadmap started 14 December 2026. The core, a minimal server and a typed
-> client work today, with replay on rejoin. Reconnect, back-pressure, moderation and horizontal
+> client work today, with reconnect and replay. Back-pressure, moderation and horizontal
 > scaling are on the [roadmap](./ROADMAP.md). APIs will change before 0.1.
 
 ## Why
@@ -106,13 +106,27 @@ client.onResync(({ roomId, seq }) => {
 A client that sees a gap in `seq` on a live connection rejoins on its own, and duplicates
 are dropped. See [`examples/replay`](./examples/replay).
 
+### Reconnecting
+
+The client recovers from a dropped connection by itself. It retries with jittered exponential
+backoff, rejoins every room from its last `seq` and catches up. Show the state in your UI:
+
+```ts
+client.onStatus((status) => {
+  banner.hidden = status.state === "open";
+  if (status.state === "reconnecting") banner.textContent = `Reconnecting (try ${status.attempt})`;
+});
+```
+
+`emit` throws while offline instead of queueing, so a stale vote is never sent by surprise.
+
 ## Packages
 
 | Package                                  | What it does                                                                                                        |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | [`@live-wire/core`](./packages/core)     | `defineEvents`, the typed message envelope (`seq`, `roomId`, `ts`), encode and decode with validation               |
 | [`@live-wire/server`](./packages/server) | Minimal server on [`ws`](https://github.com/websockets/ws): rooms, join and leave, sequenced fan-out, replay buffer |
-| [`@live-wire/client`](./packages/client) | Browser client with typed `on` and `emit`, sequence tracking, duplicate dropping, gap replay                        |
+| [`@live-wire/client`](./packages/client) | Browser client with typed `on` and `emit`, sequence tracking, gap replay, automatic reconnect                       |
 
 ## Wire protocol
 
@@ -140,7 +154,7 @@ ordering, replay and back-pressure, is in
 - [x] Rooms with join and leave, per-room sequence numbers, fan-out
 - [x] Typed browser client with `on` and `emit`
 - [x] Replay from a bounded per-room buffer using `sinceSeq`
-- [ ] Reconnect with jittered backoff and automatic re-join
+- [x] Reconnect with jittered backoff and automatic re-join
 - [ ] Back-pressure: high-water marks and slow-consumer policy
 - [ ] Approve-before-broadcast moderation queue
 - [ ] Load-test harness: many rooms going live at once, latency percentiles
