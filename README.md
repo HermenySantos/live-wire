@@ -126,7 +126,8 @@ are dropped. See [`examples/replay`](./examples/replay).
 
 ### Reconnecting
 
-The client recovers from a dropped connection by itself. It retries with jittered exponential
+The client recovers from a dropped connection by itself, and notices within 30 seconds when one has
+died without being closed. It retries with jittered exponential
 backoff, rejoins every room from its last `seq` and catches up. Show the state in your UI:
 
 ```ts
@@ -156,7 +157,7 @@ export const events = defineEvents(
 
 A connection is slow once `highWaterMarkBytes` (1 MiB by default) are waiting for it. Clients
 that keep up get every event. `server.metrics()` reports queue depth, dropped and coalesced
-events, and slow disconnects.
+events, and slow and dead disconnects.
 
 ### Who may do what
 
@@ -242,7 +243,7 @@ client.onError(({ code, roomId }) => {
 ```
 
 Client and server agree on a protocol version while connecting, with no extra round trip. The
-limits on frame size, rooms per connection and room ids are listed in the
+limits on frame size, emits per second, rooms per connection and room ids are listed in the
 [server README](./packages/server#limits).
 
 ## Packages

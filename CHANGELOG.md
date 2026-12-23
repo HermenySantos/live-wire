@@ -17,9 +17,11 @@ The first release. Wire protocol version 1.
   Every frame is validated on receipt, and every refusal has a typed error code.
 - **`@live-wire/server`**: rooms with one order of events each, replay of what a client missed,
   delivery policies for slow clients (`must-deliver`, `latest-wins`, `drop`), the `onJoin` and `onEmit`
-  authorization hooks, and a moderation queue with an audit callback.
+  authorization hooks, a moderation queue with an audit callback, a limit on how many events a
+  connection may emit per second, and heartbeats that drop dead connections.
 - **`@live-wire/client`**: typed `on` and `emit`, reconnect with jittered backoff, automatic rejoin and
-  replay, and a resync signal when too much was missed. No dependencies beyond `core` and `zod`.
+  replay, a resync signal when too much was missed, and heartbeats that replace a dead
+  connection. No dependencies beyond `core` and `zod`.
 - **`@live-wire/react`**: `useLiveEvent`, `useRoom`, `useConnectionStatus` and `usePending`.
 - **`@live-wire/redis`** and **`@live-wire/nats`**: rooms with members on several server processes.
 
@@ -31,10 +33,10 @@ The first release. Wire protocol version 1.
 
 ### Known gaps
 
-- **Nothing limits how fast a client may emit.** One client can fill a room's moderation queue. Limit it
-  in `onEmit` if you let strangers send events.
-- **There are no heartbeats.** A connection that dies silently is noticed only when the operating system,
-  the browser or a proxy gives up on it.
+- **The emit limit is per connection**, not per person, and is the same for every event. At the default of
+  20 per second, one connection can still fill a room's moderation queue in 50 seconds. If you let
+  strangers send moderated events, also limit them per user in `onEmit`.
+- Joins and invalid frames are not limited. They reach no other client, but cost the server CPU time.
 - A sender is not told that a moderator rejected its event.
 - A member cannot be removed from a room between joins.
 - Redis Cluster is not supported, and `@live-wire/nats` was tested with up to 1,000 rooms at a time.

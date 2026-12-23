@@ -34,6 +34,9 @@ Node 20 has no `WebSocket`. Pass one there: `createLiveWireClient({ url, events,
   `reconnect: false` turns retries off.
 - If the server does not speak the client's protocol version, the client reports
   `unsupported_version` and closes for good. Ask the user to reload the page.
+- If the server is silent for 15 seconds, the client asks whether it is still there. After another 15
+  without an answer it reconnects. `heartbeatMs` changes both waits. Keep it above the time the server's
+  `onJoin` and `onEmit` may take.
 - In Node, a client that is reconnecting keeps the process alive. Call `close()` when done.
 
 ## Moderation
@@ -50,10 +53,11 @@ Node 20 has no `WebSocket`. Pass one there: `createLiveWireClient({ url, events,
 `client.onError` gets `{ code, message, roomId? }`. Switch on `code`; `message` is for logs.
 
 - From the server: `not_in_room`, `too_many_rooms`, `join_forbidden`, `emit_forbidden`,
-  `queue_full`, `moderate_forbidden`, `not_pending`, `unknown_event`, `invalid_payload` and the
+  `rate_limited`, `queue_full`, `moderate_forbidden`, `not_pending`, `unknown_event`, `invalid_payload` and the
   other codes in [ADR 0001](https://github.com/HermenySantos/live-wire/blob/main/docs/design/0001-architecture.md#errors).
 - After `join_forbidden` or `too_many_rooms` the client is out of the room and does not ask for
   it again. This can also answer an automatic rejoin. Call `join` to try again.
+- `rate_limited`: the emit was over the server's limit per second and is lost. The connection is fine.
 - `frame_too_large`: an emit was over the server's size limit. It is lost, and the client
   reconnects.
 - `decode_failed`: a frame from the server could not be read. `reason` says why. With

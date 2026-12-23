@@ -49,12 +49,13 @@ const methods = {
       highWaterMarkBytes: z.number().optional(),
       replayBufferSize: z.number().optional(),
       roomGraceMs: z.number().optional(),
+      heartbeatMs: z.number().optional(),
       /** Connections the kernel may hold until Node accepts them. Node's default is 511. */
       backlog: z.number().optional(),
       /** Share rooms through this. Without it, they stay in this process. */
       broker: z.object({ kind: brokerKindSchema, url: z.string() }).optional(),
     }),
-    async ({ highWaterMarkBytes, replayBufferSize, roomGraceMs, backlog, broker }) => {
+    async ({ highWaterMarkBytes, replayBufferSize, roomGraceMs, heartbeatMs, backlog, broker }) => {
       const http = createServer();
       http.listen({ port: 0, host: HOST, ...(backlog === undefined ? {} : { backlog }) });
       await once(http, "listening");
@@ -65,6 +66,7 @@ const methods = {
         ...(highWaterMarkBytes === undefined ? {} : { highWaterMarkBytes }),
         ...(replayBufferSize === undefined ? {} : { replayBufferSize }),
         ...(roomGraceMs === undefined ? {} : { roomGraceMs }),
+        ...(heartbeatMs === undefined ? {} : { heartbeatMs }),
         ...(broker === undefined ? {} : { adapter: adapterFor(broker) }),
         onRejoin: (report) => rejoins.push(report),
       });

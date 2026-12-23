@@ -160,12 +160,12 @@ describe.skipIf(skipNats)("when NATS fails", { timeout: 30_000 }, () => {
     const a = await start();
     const ann = await join(a);
     await a.broadcast("r", "chat", "first");
-    nats.signal("SIGSTOP");
+    await nats.freeze();
     try {
       ann.client.emit("r", "chat", "stuck");
       await expect.poll(() => ann.codes, { timeout: 8000 }).toEqual(["unavailable"]);
     } finally {
-      nats.signal("SIGCONT");
+      nats.thaw();
     }
     // The answer said that it may not have happened. Here it did, once NATS woke up.
     await expect.poll(() => ann.heard).toEqual(["1:first", "2:stuck"]);

@@ -213,7 +213,7 @@ describe("moderation", () => {
   });
 
   it("delivers a queue far larger than the high-water mark without a disconnect", async () => {
-    await start({ highWaterMarkBytes: 64 * 1024 });
+    await start({ highWaterMarkBytes: 64 * 1024, maxEmitsPerSecond: 200 });
     const ann = await join("ann");
     const text = "x".repeat(10_000);
     for (let i = 0; i < 200; i++) ann.client.emit("r", "question", { text: `${i}${text}` });
