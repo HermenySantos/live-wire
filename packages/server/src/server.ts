@@ -19,6 +19,7 @@ import {
 } from "@live-wire/core";
 import { type RawData, WebSocketServer } from "ws";
 import type { AdapterFactory, Submission } from "./adapter.ts";
+import { EmitLimit } from "./emit-limit.ts";
 import {
   ask,
   type EmitAttempt,
@@ -81,6 +82,15 @@ export interface LiveWireServerOptions<E extends EventMap> {
    * limit gets a `too_many_rooms` error, and the connection keeps the rooms it has.
    */
   readonly maxRoomsPerConnection?: number;
+  /**
+   * Events a single connection may emit per second. Defaults to 20. After a quiet second it may
+   * send that many at once. An emit over the limit gets a `rate_limited` error and is not kept,
+   * and the connection stays open. It counts every emit, also those that are then refused.
+   *
+   * It is per connection, and a person can open several. For a limit per user, or a stricter
+   * one for some events, count in `onEmit`.
+   */
+  readonly maxEmitsPerSecond?: number;
   /** Event frames each room keeps for replay on rejoin. Defaults to 1,000. */
   readonly replayBufferSize?: number;
   /**
@@ -217,6 +227,7 @@ export async function createLiveWireServer<E extends EventMap>(
     events,
     maxPayloadBytes = 64 * 1024,
     maxRoomsPerConnection = 32,
+    maxEmitsPerSecond = 20,
     replayBufferSize = 1000,
     roomGraceMs = 30_000,
     highWaterMarkBytes = 1024 * 1024,
@@ -233,6 +244,7 @@ export async function createLiveWireServer<E extends EventMap>(
   const limits = {
     maxPayloadBytes,
     maxRoomsPerConnection,
+    maxEmitsPerSecond,
     highWaterMarkBytes,
     maxPendingPerRoom,
   };
@@ -349,6 +361,7 @@ export async function createLiveWireServer<E extends EventMap>(
     const outbox = new Outbox(socket, highWaterMarkBytes, counters);
     const connection: Connection = { outbox, rooms: new Set() };
     connections.add(connection);
+    const emitLimit = new EmitLimit(maxEmitsPerSecond);
     const send = (message: RawServerMessage) => outbox.send(message);
 
     function removeFromRoom(roomId: string): void {
@@ -558,6 +571,17 @@ export async function createLiveWireServer<E extends EventMap>(
           return;
         }
         case "emit": {
+          // First, so that a flood costs as little as possible and never reaches a hook.
+          if (!emitLimit.take()) {
+            send({
+              v: PROTOCOL_VERSION,
+              kind: "error",
+              code: "rate_limited",
+              message: `A connection may emit at most ${maxEmitsPerSecond} events per second`,
+              roomId: message.roomId,
+            });
+            return;
+          }
           if (!connection.rooms.has(message.roomId)) {
             send({
               v: PROTOCOL_VERSION,

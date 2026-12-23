@@ -57,6 +57,7 @@ describe("ordering with concurrent emitters", () => {
     server = await createLiveWireServer({
       events,
       host: "127.0.0.1",
+      maxEmitsPerSecond: NOTES * ROOMS.length,
       ...(onEmit ? { onEmit } : {}),
     });
     const members = Array.from({ length: EMITTERS }, connect);

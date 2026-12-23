@@ -61,7 +61,7 @@ describe("limits, over real sockets", () => {
     await small.close();
   });
 
-  it.each(["maxPayloadBytes", "maxRoomsPerConnection", "highWaterMarkBytes"])(
+  it.each(["maxPayloadBytes", "maxRoomsPerConnection", "maxEmitsPerSecond", "highWaterMarkBytes"])(
     "refuses a %s that would switch the limit off",
     async (name) => {
       for (const value of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {

@@ -85,6 +85,7 @@ export const errorCodeSchema = z.enum([
   "too_many_rooms",
   "join_forbidden",
   "emit_forbidden",
+  "rate_limited",
   "queue_full",
   "moderate_forbidden",
   "not_pending",
