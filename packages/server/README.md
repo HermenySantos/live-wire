@@ -105,4 +105,10 @@ longest outage to cover in seconds plus 10. See [the load test](https://github.c
 - A connection too slow for a `must-deliver` event is closed with code 4008
   (`CLOSE_SLOW_CONSUMER`). The live-wire client reconnects and replays by itself.
 - `server.metrics()` returns `connections`, `slowConnections`, `bufferedBytes`,
-  `maxBufferedBytes`, `dropped`, `coalesced` and `slowDisconnects`.
+  `maxBufferedBytes`, `dropped`, `coalesced`, `slowDisconnects` and `deadDisconnects`.
+
+## Dead connections
+
+The server pings every connection every 30 seconds (`heartbeatMs`) and drops one that stays silent
+until the next ping, for example a phone that lost its signal. Browsers and `ws` answer by themselves.
+If a proxy closes idle connections, keep `heartbeatMs` below its timeout.

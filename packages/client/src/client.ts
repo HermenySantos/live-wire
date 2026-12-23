@@ -34,6 +34,13 @@ export interface LiveWireClientOptions<E extends EventMap> {
    * seconds later on, with no limit on attempts. Pass `false` to stay closed after a drop.
    */
   readonly reconnect?: ReconnectOptions | false;
+  /**
+   * After this long without a word from the server, in ms, ask whether it is still there. If
+   * nothing comes for as long again, drop the connection and reconnect. Defaults to 15 seconds,
+   * so a connection that died silently is replaced after 30. Keep it above the time your
+   * server's `onJoin` and `onEmit` may take, because it does not answer while they run.
+   */
+  readonly heartbeatMs?: number;
 }
 
 export interface EventMeta {
@@ -200,13 +207,18 @@ function leftBeforeJoined(roomId: string): Error {
 export function createLiveWireClient<E extends EventMap>(
   options: LiveWireClientOptions<E>,
 ): LiveWireClient<E> {
-  const { events, url, reconnect = {} } = options;
+  const { events, url, reconnect = {}, heartbeatMs = 15_000 } = options;
   const Ctor =
     options.WebSocket ??
     (globalThis as { WebSocket?: WebSocketConstructor }).WebSocket ??
     undefined;
   if (!Ctor) {
     throw new Error("No WebSocket implementation found. Pass one via options.WebSocket.");
+  }
+
+  // A timer turns anything above 2^31 - 1 into no wait at all.
+  if (!Number.isInteger(heartbeatMs) || heartbeatMs < 1 || heartbeatMs >= 2 ** 31) {
+    throw new RangeError(`heartbeatMs must be 1 to ${2 ** 31 - 1}, got ${heartbeatMs}`);
   }
 
   const handlers = new Map<string, Set<(data: unknown, meta: EventMeta) => void>>();
@@ -248,6 +260,8 @@ export function createLiveWireClient<E extends EventMap>(
       baseDelayMs: reconnect.baseDelayMs ?? 1000,
       maxDelayMs: reconnect.maxDelayMs ?? 10_000,
     },
+    heartbeatMs,
+    ping: encode({ v: PROTOCOL_VERSION, kind: "ping" }),
     onMessage: handleMessage,
     onStatus: handleStatus,
     onFrameTooLarge: () =>
@@ -426,6 +440,8 @@ export function createLiveWireClient<E extends EventMap>(
       return;
     }
     const message = decoded.value;
+    // The connection has already taken note of it, as of every frame.
+    if (message.kind === "pong") return;
     if (message.kind !== "left" && isStale(message.roomId)) return;
     switch (message.kind) {
       case "event":

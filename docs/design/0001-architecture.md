@@ -46,6 +46,7 @@ Client to server:
 | `leave`    | `v`, `roomId`                                           |
 | `emit`     | `v`, `roomId`, `type`, `data`                           |
 | `moderate` | `v`, `roomId`, `id`, `decision` (`approve` or `reject`) |
+| `ping`     | `v`                                                     |
 
 Server to client:
 
@@ -57,6 +58,7 @@ Server to client:
 | `skipped`  | `v`, `roomId`, `fromSeq`, `toSeq` (both included)                          |
 | `pending`  | `v`, `roomId`, `id`, `ts`, `type`, `data`, to moderators only              |
 | `resolved` | `v`, `roomId`, `id`, to moderators only                                    |
+| `pong`     | `v`, the answer to `ping`                                                  |
 | `error`    | `v`, `code`, `message`, `roomId?`                                          |
 
 - `v` is the protocol version. A breaking change bumps it. See "Version negotiation".
@@ -218,7 +220,7 @@ replaces it, or that `ts` never goes backwards (it follows the server's clock).
 - While a hook is pending, the server stops reading from that connection. A client that keeps
   sending fills its own buffers, and the server holds only the frames it had already read.
 - A hook that never settles blocks its own connection for good, so hooks need their own
-  timeouts.
+  timeouts. The live-wire client gives up on such a connection after 30 seconds and tries again.
 
 ### Ordering and replay
 
@@ -289,8 +291,39 @@ replaces it, or that `ts` never goes backwards (it follows the server's clock).
   and an expiry, and only the application knows whether a late event still makes sense. An
   emit sent just before a drop may or may not have arrived, because emits are not
   acknowledged.
-- The client reacts to the socket's `close` event. A connection that dies silently is noticed
-  only when the operating system or browser gives up on it. Heartbeats are not in v0 yet.
+- The client reacts to the socket's `close` event, and to silence. See Heartbeats.
+
+### Heartbeats
+
+A connection can die without either end being told, for example when a phone loses its signal or
+a router forgets it. TCP may need many minutes to notice, or never does if nothing is sent. So
+each end looks for itself, because neither can tell the other.
+
+- **The server** sends every connection a WebSocket ping every 30 seconds (`heartbeatMs`), and
+  drops one from which nothing arrived since the ping before. That is 30 to 60 seconds after its
+  last sign of life. Browsers answer these pings themselves, also in a background tab where timers
+  are slowed down. A ping with its answer took about 0.02 ms
+  of server CPU time in a quick test, so 10,000 connections cost under 1% of a core.
+- **The client** sends a `ping` frame after 15 seconds of silence (`heartbeatMs` too), and gives up
+  after another 15. It then reconnects as after any drop, so a viewer looks at a frozen page for
+  30 seconds at most, plus the wait before the retry. It does not wait for the old socket's `close`
+  event, which on a dead connection can take long to come.
+- The client needs a frame of its own because a browser neither lets a page send WebSocket pings nor
+  shows it the server's. It asks only when it has heard nothing, so a busy room costs no extra
+  frames.
+- Anything that arrives counts as a sign of life, on both ends.
+- While `onJoin` or `onEmit` runs, the server does not read from that connection. It does not count
+  that silence against the client. The client cannot know the reason, though, and reconnects if a
+  hook takes longer than its two waits, so a hook that always takes over 30 seconds never lets
+  anybody in.
+- A server that was stuck or suspended first reads what has arrived in the meantime, and only then
+  drops anyone. Otherwise one long pause would disconnect the whole audience.
+- A ping waits its turn behind data already on its way. A client that needs longer than a heartbeat
+  to read that data is dropped although it is alive. It reconnects and continues from the last
+  event it got.
+- A dead connection stays in its rooms until it is dropped, which also keeps an otherwise empty room
+  alive. The room's grace period starts after that.
+- `server.metrics()` counts these drops as `deadDisconnects`.
 
 ### Back-pressure
 
@@ -328,7 +361,7 @@ replaces it, or that `ts` never goes backwards (it follows the server's clock).
   connection in the [load test](../load-test.md). A client is therefore further behind than the
   mark when it is disconnected, and the server's memory use is higher than Node reports.
 - The mark does not find a dead connection in a quiet room, because filling 1 MiB can take an
-  hour there. That needs heartbeats.
+  hour there. Heartbeats do.
 - `server.metrics()` reports queue depth and the totals of dropped events, coalesced events
   and slow disconnects.
 

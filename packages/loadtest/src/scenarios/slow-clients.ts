@@ -20,7 +20,12 @@ export const slowClients = scenario({
   }),
   run: ({ healthy, stalled, perSecond, bytes, seconds, markKib }) =>
     Harness.run(
-      markKib === undefined ? {} : { highWaterMarkBytes: markKib * 1024 },
+      {
+        // Stalled clients answer no pings. This test is about the high-water mark, so the
+        // heartbeat must not get to them first.
+        heartbeatMs: 3_600_000,
+        ...(markKib === undefined ? {} : { highWaterMarkBytes: markKib * 1024 }),
+      },
       async (harness) => {
         await harness.join({ group: "healthy", clients: healthy, rooms: 1 });
         await harness.join({ group: "stalled", clients: stalled, rooms: 1 });

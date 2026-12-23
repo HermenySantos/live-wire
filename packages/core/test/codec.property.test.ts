@@ -55,6 +55,7 @@ const clientMessage: fc.Arbitrary<RawClientMessage> = fc.oneof(
     id: pendingId,
     decision: fc.constantFrom("approve" as const, "reject" as const),
   }),
+  fc.record({ v, kind: fc.constant("ping" as const) }),
 );
 
 const serverMessage: fc.Arbitrary<RawServerMessage> = fc.oneof(
@@ -81,6 +82,7 @@ const serverMessage: fc.Arbitrary<RawServerMessage> = fc.oneof(
     ...event,
   })),
   fc.record({ v, kind: fc.constant("resolved" as const), roomId, id: pendingId }),
+  fc.record({ v, kind: fc.constant("pong" as const) }),
   fc.record(
     {
       v,

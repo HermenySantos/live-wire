@@ -74,6 +74,11 @@ export const clientMessageSchema = z.discriminatedUnion("kind", [
     id: pendingId,
     decision: z.enum(["approve", "reject"]),
   }),
+  /**
+   * "Are you still there?" The server answers `pong`. Browsers do not let a page send or see
+   * the pings that WebSocket has of its own, so a client needs these to find a dead connection.
+   */
+  z.object({ v: version, kind: z.literal("ping") }),
 ]);
 
 export const errorCodeSchema = z.enum([
@@ -144,6 +149,8 @@ export const serverMessageSchema = z.discriminatedUnion("kind", [
   }),
   /** To moderators only: a `pending` event was approved or rejected, by any of them. */
   z.object({ v: version, kind: z.literal("resolved"), roomId: roomIdSchema, id: pendingId }),
+  /** The answer to `ping`. */
+  z.object({ v: version, kind: z.literal("pong") }),
   z.object({
     v: version,
     kind: z.literal("error"),
@@ -197,10 +204,13 @@ export type PendingEnvelope<E extends EventMap, K extends EventName<E> = EventNa
 }[K];
 
 export type ClientMessage<E extends EventMap> =
-  | Extract<RawClientMessage, { kind: "join" | "leave" | "moderate" }>
+  | Extract<RawClientMessage, { kind: "join" | "leave" | "moderate" | "ping" }>
   | EmitMessage<E>;
 
 export type ServerMessage<E extends EventMap> =
-  | Extract<RawServerMessage, { kind: "joined" | "left" | "skipped" | "resolved" | "error" }>
+  | Extract<
+      RawServerMessage,
+      { kind: "joined" | "left" | "skipped" | "resolved" | "pong" | "error" }
+    >
   | EventEnvelope<E>
   | PendingEnvelope<E>;
