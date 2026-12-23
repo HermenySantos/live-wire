@@ -102,7 +102,8 @@ it as `server`. The kernel caps the value at `net.core.somaxconn`.
 - **Bursts:** with normal kernel buffers, 8 MiB sent at once disconnected nobody. With small ones,
   three healthy clients survived 2 MiB and not 4 MiB. 1 MiB is over 3,000 events of 327 bytes.
 - **The mark does not find dead connections in quiet rooms.** At 1 event per second, 1 MiB is 53
-  minutes of events. That needs heartbeats, not a lower mark.
+  minutes of events. That needs heartbeats, not a lower mark. (They were added after this test, see
+  [ADR 0001](./design/0001-architecture.md#heartbeats).)
 
 _Not settled:_ whether a real phone on a bad network, but alive, would be cut off too early. That
 depends on its bandwidth, which loopback does not have.

@@ -20,6 +20,7 @@ import {
 import { type RawData, WebSocketServer } from "ws";
 import type { AdapterFactory, Submission } from "./adapter.ts";
 import { EmitLimit } from "./emit-limit.ts";
+import { Heartbeat } from "./heartbeat.ts";
 import {
   ask,
   type EmitAttempt,
@@ -105,6 +106,13 @@ export interface LiveWireServerOptions<E extends EventMap> {
    */
   readonly highWaterMarkBytes?: number;
   /**
+   * How often to check that each connection is still there, in ms. Defaults to 30 seconds. One
+   * that stays silent from one check to the next is dropped, which is within a minute by
+   * default. Clients answer by themselves. A client so slow that it needs longer than this to
+   * read what is already on its way is dropped too, and then reconnects and replays.
+   */
+  readonly heartbeatMs?: number;
+  /**
    * Moderated events that may wait for a decision in one room. Defaults to 1,000. An emit
    * over the limit gets a `queue_full` error and is not kept.
    */
@@ -180,6 +188,8 @@ export interface LiveWireMetrics {
   readonly coalesced: number;
   /** Total connections closed with `CLOSE_SLOW_CONSUMER`. */
   readonly slowDisconnects: number;
+  /** Total connections dropped because nothing was heard from them, see `heartbeatMs`. */
+  readonly deadDisconnects: number;
 }
 
 export interface LiveWireServer<E extends EventMap> {
@@ -208,6 +218,9 @@ export interface LiveWireServer<E extends EventMap> {
 type JoinMessage = Extract<RawClientMessage, { kind: "join" }>;
 type ModerateMessage = Extract<RawClientMessage, { kind: "moderate" }>;
 
+/** The longest wait a Node timer can do. It turns anything above into 1 ms. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 interface Connection {
   readonly outbox: Outbox;
   readonly rooms: Set<string>;
@@ -231,6 +244,7 @@ export async function createLiveWireServer<E extends EventMap>(
     replayBufferSize = 1000,
     roomGraceMs = 30_000,
     highWaterMarkBytes = 1024 * 1024,
+    heartbeatMs = 30_000,
     maxPendingPerRoom = 1000,
     onJoin,
     onEmit,
@@ -252,6 +266,10 @@ export async function createLiveWireServer<E extends EventMap>(
     if (!Number.isInteger(value) || value < 1) {
       throw new RangeError(`${name} must be a positive integer, got ${value}`);
     }
+  }
+
+  if (!Number.isInteger(heartbeatMs) || heartbeatMs < 1 || heartbeatMs > MAX_TIMER_MS) {
+    throw new RangeError(`heartbeatMs must be 1 to ${MAX_TIMER_MS}, got ${heartbeatMs}`);
   }
 
   const moderated = events.names.filter((name) => events.moderated(name));
@@ -294,6 +312,7 @@ export async function createLiveWireServer<E extends EventMap>(
   }));
   const connections = new Set<Connection>();
   const counters: DeliveryCounters = { dropped: 0, coalesced: 0, slowDisconnects: 0 };
+  let deadDisconnects = 0;
 
   const socketOptions = {
     maxPayload: maxPayloadBytes,
@@ -610,13 +629,22 @@ export async function createLiveWireServer<E extends EventMap>(
         }
         case "moderate":
           return decide(message);
+        case "ping":
+          send({ v: PROTOCOL_VERSION, kind: "pong" });
+          return;
       }
     }
 
     const inbox = new Inbox(socket);
+    const heartbeat = new Heartbeat(socket, heartbeatMs, () => {
+      deadDisconnects += 1;
+      // Not `close`, which waits for an answer that will not come.
+      socket.terminate();
+    });
     socket.on("message", (raw, isBinary) => inbox.push(() => handleFrame(raw, isBinary)));
 
     socket.on("close", () => {
+      heartbeat.stop();
       connections.delete(connection);
       // In line behind the frames that came first. An emit the client sent before it left still
       // counts, and a join still waiting for its hook cannot add a closed connection for good.
@@ -671,6 +699,7 @@ export async function createLiveWireServer<E extends EventMap>(
         bufferedBytes,
         maxBufferedBytes,
         ...counters,
+        deadDisconnects,
       };
     },
     async close() {

@@ -34,6 +34,9 @@ Node 20 has no `WebSocket`. Pass one there: `createLiveWireClient({ url, events,
   `reconnect: false` turns retries off.
 - If the server does not speak the client's protocol version, the client reports
   `unsupported_version` and closes for good. Ask the user to reload the page.
+- If the server is silent for 15 seconds, the client asks whether it is still there. After another 15
+  without an answer it reconnects. `heartbeatMs` changes both waits. Keep it above the time the server's
+  `onJoin` and `onEmit` may take.
 - In Node, a client that is reconnecting keeps the process alive. Call `close()` when done.
 
 ## Moderation
