@@ -76,9 +76,15 @@ export class RedisProcess {
     }
   }
 
-  /** Stop answering, without closing any connection. `SIGCONT` ends it. */
-  signal(signal: "SIGSTOP" | "SIGCONT"): void {
-    this.#child?.kill(signal);
+  /** Stop answering, without closing any connection, until `thaw`. */
+  async freeze(): Promise<void> {
+    this.#child?.kill("SIGSTOP");
+    // The signal reaches one thread after the other. Until then, some requests are still answered.
+    await sleep(100);
+  }
+
+  thaw(): void {
+    this.#child?.kill("SIGCONT");
   }
 
   /** End it like a crash: nothing is written to disk. */
