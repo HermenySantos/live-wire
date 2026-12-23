@@ -90,6 +90,7 @@ is for logs, and is kept short however bad the input was.
 | `too_many_rooms`      | a join over the limit per connection         | stays open |
 | `join_forbidden`      | `onJoin` refused, see Authorization          | stays open |
 | `emit_forbidden`      | `onEmit` refused, see Authorization          | stays open |
+| `rate_limited`        | an emit over the limit per second            | stays open |
 | `queue_full`          | a moderated emit, and the queue is full      | stays open |
 | `moderate_forbidden`  | a decision from someone who is no moderator  | stays open |
 | `not_pending`         | a decision on an event not in the queue      | stays open |
@@ -138,22 +139,37 @@ is for logs, and is kept short however bad the input was.
 
 ### Limits
 
-| limit                      | value                         | over the limit              |
-| -------------------------- | ----------------------------- | --------------------------- |
-| incoming frame             | 64 KiB (`maxPayloadBytes`)    | connection closed with 1009 |
-| rooms per connection       | 32 (`maxRoomsPerConnection`)  | `too_many_rooms`            |
-| bytes waiting for a client | 1 MiB (`highWaterMarkBytes`)  | see Back-pressure           |
-| events waiting per room    | 1,000 (`maxPendingPerRoom`)   | `queue_full`                |
-| room id                    | 1 to 128 of `[A-Za-z0-9_.:-]` | `invalid_envelope`          |
-| event name                 | 1 to 64 characters            | `defineEvents` throws       |
-| payload nesting            | 64 arrays and objects         | `invalid_payload`           |
+| limit                      | value                               | over the limit              |
+| -------------------------- | ----------------------------------- | --------------------------- |
+| incoming frame             | 64 KiB (`maxPayloadBytes`)          | connection closed with 1009 |
+| rooms per connection       | 32 (`maxRoomsPerConnection`)        | `too_many_rooms`            |
+| emits per connection       | 20 per second (`maxEmitsPerSecond`) | `rate_limited`              |
+| bytes waiting for a client | 1 MiB (`highWaterMarkBytes`)        | see Back-pressure           |
+| events waiting per room    | 1,000 (`maxPendingPerRoom`)         | `queue_full`                |
+| room id                    | 1 to 128 of `[A-Za-z0-9_.:-]`       | `invalid_envelope`          |
+| event name                 | 1 to 64 characters                  | `defineEvents` throws       |
+| payload nesting            | 64 arrays and objects               | `invalid_payload`           |
 
-- The first four are server options. The rest are part of the protocol, because both ends
+- The first five are server options. The rest are part of the protocol, because both ends
   check them and must agree.
 - The frame limit counts UTF-8 bytes of the whole frame, envelope included. It is enforced by
   `ws` before the frame is held in memory. 64 KiB is far above a chat message or a vote, and
   small enough that a crowd of clients cannot fill memory with half-sent frames.
 - The room limit counts rooms the connection is in now. Joining one of them again is free.
+- The emit limit is a token bucket that holds one second's worth, so a client that was quiet may
+  send 20 events at once and then 20 per second. An emit over it is refused and gets no `seq`.
+  - Refused and not delayed. Reading more slowly would lose nothing, but an application that
+    sends too fast would fall further and further behind without being told. An error shows up
+    the first time.
+  - The connection stays open. Closing it would make the client reconnect, rejoin and replay,
+    which costs more than the refusals.
+  - It is checked before `onEmit`, so a flood never reaches the application's own lookups. An emit
+    that `onEmit` or the queue then refuses has used up its place, and so has one to a room the
+    connection is not in.
+  - It protects rooms, hooks and moderators. It does not protect the server's CPU, which still
+    reads and validates every frame, and it does not count joins or invalid frames.
+  - It is per connection, and one person can open many. A limit per user or per address belongs
+    in `onEmit`, which gets the request, or in a proxy.
 - Frames from the server have no size limit of their own. The application controls what it
   broadcasts, and the high-water mark bounds what can wait for one client.
 - Room ids are case-sensitive. No characters need escaping in a Redis key or a URL path. `.`
@@ -315,7 +331,6 @@ replaces it, or that `ts` never goes backwards (it follows the server's clock).
   hour there. That needs heartbeats.
 - `server.metrics()` reports queue depth and the totals of dropped events, coalesced events
   and slow disconnects.
-- Emits per connection will be rate limited.
 
 ### Moderation
 
@@ -346,7 +361,9 @@ so ordering reflects the approval order, which is what audiences actually see.
 - The queue holds at most 1,000 events per room. When it is full, new events are refused with
   `queue_full` and nothing older is thrown away: the sender can be told, and a moderator never
   loses an event while reading it. The cost is that a flood can fill the queue and lock others
-  out until emits are rate limited.
+  out. The emit limit slows that down but does not stop it: at 20 per second, one connection
+  fills 1,000 places in 50 seconds. An application that takes questions from strangers should
+  allow each of them only a few, in `onEmit`.
 - All moderators share one queue on the server, and each connection keeps only its position in
   it. `pending` frames are sent as the socket drains, up to half the high-water mark, as in a
   replay. Otherwise a long queue would disconnect exactly the person who has to shorten it.

@@ -25,15 +25,21 @@ Without `onJoin` and `onEmit`, anyone may join any room and send any event.
 
 ## Limits
 
-| limit                | default | option                  | over the limit                   |
-| -------------------- | ------- | ----------------------- | -------------------------------- |
-| incoming frame       | 64 KiB  | `maxPayloadBytes`       | connection closed with code 1009 |
-| rooms per connection | 32      | `maxRoomsPerConnection` | `too_many_rooms` error           |
-| waiting to be sent   | 1 MiB   | `highWaterMarkBytes`    | the event's `delivery` policy    |
-| waiting for approval | 1,000   | `maxPendingPerRoom`     | `queue_full` error               |
+| limit                | default       | option                  | over the limit                   |
+| -------------------- | ------------- | ----------------------- | -------------------------------- |
+| incoming frame       | 64 KiB        | `maxPayloadBytes`       | connection closed with code 1009 |
+| rooms per connection | 32            | `maxRoomsPerConnection` | `too_many_rooms` error           |
+| emits per connection | 20 per second | `maxEmitsPerSecond`     | `rate_limited` error             |
+| waiting to be sent   | 1 MiB         | `highWaterMarkBytes`    | the event's `delivery` policy    |
+| waiting for approval | 1,000         | `maxPendingPerRoom`     | `queue_full` error               |
 
 Fixed by the protocol: a room id is 1 to 128 characters from `A-Z a-z 0-9 _ . : -`, an event
 name is 1 to 64 characters, and a payload nests at most 64 arrays and objects.
+
+After a quiet second a connection may send its 20 emits at once. Raise the limit for things like
+shared cursors. It is per connection, and one person can open several, so count in `onEmit` for a
+limit per user or a stricter one per event. That matters for moderated events: at 20 per second, one
+connection fills the queue in 50 seconds.
 
 ## Authorization
 

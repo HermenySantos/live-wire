@@ -26,6 +26,8 @@ export function cluster(adapter: () => AdapterFactory) {
     const server = await createLiveWireServer({
       events,
       host: "127.0.0.1",
+      // These tests are about the adapter, and some emit a lot at once.
+      maxEmitsPerSecond: 1000,
       onJoin: ({ request }) => (request.url?.endsWith("mod") ? "moderator" : true),
       onAdapterError: (error) => errors.push(error),
       adapter: adapter(),
