@@ -243,6 +243,16 @@ export interface LiveWireServer<E extends EventMap> {
     type: K,
     data: EventData<E, K>,
   ): Promise<number>;
+  /**
+   * Take members out of a room, for example a user who was banned. `matches` gets the request that
+   * opened a connection, as `onJoin` does, and returns true for the ones to remove. They get
+   * `join_forbidden` and do not come back by themselves. What they already sent stays.
+   *
+   * First change what `onJoin` answers, or they can join again. This includes clients whose join is
+   * still being decided. Works on this server only: with several, call it on each. Returns how
+   * many connections were removed.
+   */
+  removeMembers(roomId: string, matches: (request: IncomingMessage) => boolean): number;
   /** Number of connections currently in a room, on this server only. */
   roomSize(roomId: string): number;
   /** Reads every connection, so call it when scraping metrics and not per event. */
@@ -262,6 +272,15 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 interface Connection {
   readonly outbox: Outbox;
   readonly rooms: Set<string>;
+  readonly request: IncomingMessage;
+  /** The join that is being decided. There is one at most, because frames wait for each other. */
+  joining: JoinInProgress | undefined;
+}
+
+interface JoinInProgress {
+  readonly roomId: string;
+  /** Set by `removeMembers`. The client has been told, so the join just ends. */
+  isRevoked: boolean;
 }
 
 /**
@@ -403,6 +422,24 @@ export async function createLiveWireServer<E extends EventMap>(
     if (moderates) outbox.followQueue(view.id, view.queue);
   }
 
+  function removeFromRoom(connection: Connection, roomId: string): void {
+    rooms.leave(roomId, connection);
+    connection.outbox.reset(roomId);
+    connection.rooms.delete(roomId);
+  }
+
+  /** Refuse a join, or end a membership. The client then does not ask for the room again. */
+  function shutOut(connection: Connection, roomId: string, message: string): void {
+    if (connection.rooms.has(roomId)) removeFromRoom(connection, roomId);
+    connection.outbox.send({
+      v: PROTOCOL_VERSION,
+      kind: "error",
+      code: "join_forbidden",
+      message,
+      roomId,
+    });
+  }
+
   function sendReplayUnavailable({ outbox }: Connection, roomId: string, reason: string): void {
     outbox.send({
       v: PROTOCOL_VERSION,
@@ -446,19 +483,13 @@ export async function createLiveWireServer<E extends EventMap>(
     }
 
     const outbox = new Outbox(socket, highWaterMarkBytes, counters);
-    const connection: Connection = { outbox, rooms: new Set() };
+    const connection: Connection = { outbox, rooms: new Set(), request, joining: undefined };
     connections.add(connection);
     // A client that reconnects asks for all of its rooms at once, which must not take longer.
     const joinBurst = Math.max(maxJoinsPerSecond, maxRoomsPerConnection);
     const joinLimit = new TokenBucket(maxJoinsPerSecond, joinBurst);
     const invalidLimit = new TokenBucket(maxInvalidFramesPerSecond);
     const send = (message: RawServerMessage) => outbox.send(message);
-
-    function removeFromRoom(roomId: string): void {
-      rooms.leave(roomId, connection);
-      outbox.reset(roomId);
-      connection.rooms.delete(roomId);
-    }
 
     /** Answer a frame that failed because the adapter could not reach its shared state. */
     function adapterFailed(error: unknown, roomId: string): void {
@@ -473,7 +504,11 @@ export async function createLiveWireServer<E extends EventMap>(
       });
     }
 
-    async function join(message: JoinMessage, role: "member" | "moderator"): Promise<void> {
+    async function join(
+      message: JoinMessage,
+      role: "member" | "moderator",
+      progress: JoinInProgress,
+    ): Promise<void> {
       const { roomId, sinceSeq, epoch } = message;
       let room: Room<Connection>;
       try {
@@ -495,7 +530,8 @@ export async function createLiveWireServer<E extends EventMap>(
           return;
         }
       }
-      acceptJoin(message, room, role);
+      if (progress.isRevoked) rooms.giveUp(roomId);
+      else acceptJoin(message, room, role);
     }
 
     /**
@@ -622,6 +658,11 @@ export async function createLiveWireServer<E extends EventMap>(
       );
     }
 
+    function refuseOutsider(roomId: string): void {
+      const message = "Join a room before emitting to it";
+      send({ v: PROTOCOL_VERSION, kind: "error", code: "not_in_room", message, roomId });
+    }
+
     function handleJoin(message: JoinMessage): void | Promise<void> {
       const { roomId } = message;
       if (!connection.rooms.has(roomId) && connection.rooms.size >= maxRoomsPerConnection) {
@@ -634,21 +675,22 @@ export async function createLiveWireServer<E extends EventMap>(
         });
         return;
       }
-      if (!onJoin) return join(message, "member");
-      return ask(onJoin, { request, roomId }, onHookError).then((verdict) => {
-        if (verdict === true) return join(message, "member");
-        if (verdict === "moderator") return join(message, "moderator");
-        // A member may be asking for a replay. A refusal then takes it out of the room, so
-        // both ends agree that a refused client is not in it.
-        if (connection.rooms.has(roomId)) removeFromRoom(roomId);
-        send({
-          v: PROTOCOL_VERSION,
-          kind: "error",
-          code: "join_forbidden",
-          message: "Not allowed to join this room",
-          roomId,
-        });
+      const progress: JoinInProgress = { roomId, isRevoked: false };
+      connection.joining = progress;
+      return decideJoin(message, progress).finally(() => {
+        connection.joining = undefined;
       });
+    }
+
+    async function decideJoin(message: JoinMessage, progress: JoinInProgress): Promise<void> {
+      const { roomId } = message;
+      const verdict = onJoin ? await ask(onJoin, { request, roomId }, onHookError) : true;
+      if (progress.isRevoked) return;
+      if (verdict === true) await join(message, "member", progress);
+      else if (verdict === "moderator") await join(message, "moderator", progress);
+      // A member may be asking for a replay. A refusal then takes it out of the room, so both
+      // ends agree that a refused client is not in it.
+      else shutOut(connection, roomId, "Not allowed to join this room");
     }
 
     function handleFrame(raw: RawData, isBinary: boolean): void | Promise<void> {
@@ -665,7 +707,7 @@ export async function createLiveWireServer<E extends EventMap>(
         case "join":
           return paced(joinLimit, () => handleJoin(message));
         case "leave": {
-          removeFromRoom(message.roomId);
+          removeFromRoom(connection, message.roomId);
           send({ v: PROTOCOL_VERSION, kind: "left", roomId: message.roomId });
           return;
         }
@@ -686,22 +728,15 @@ export async function createLiveWireServer<E extends EventMap>(
             });
             return;
           }
-          if (!connection.rooms.has(message.roomId)) {
-            send({
-              v: PROTOCOL_VERSION,
-              kind: "error",
-              code: "not_in_room",
-              message: "Join a room before emitting to it",
-              roomId: message.roomId,
-            });
-            return;
-          }
+          if (!connection.rooms.has(message.roomId)) return refuseOutsider(message.roomId);
           if (!onEmit) return acceptEmit(message);
           const { roomId, type, data } = message;
           // The decoder has matched `data` to `type`, which TypeScript cannot follow for a
           // registry it does not know yet.
           const attempt = { request, roomId, type, data } as EmitAttempt<E>;
           return ask(onEmit, attempt, onHookError).then((verdict) => {
+            // `removeMembers` may have been faster than the hook.
+            if (!connection.rooms.has(roomId)) return refuseOutsider(roomId);
             if (verdict === true) return acceptEmit(message);
             send({
               v: PROTOCOL_VERSION,
@@ -767,6 +802,20 @@ export async function createLiveWireServer<E extends EventMap>(
         if (!closing) onAdapterError(error);
       });
       return appended;
+    },
+    removeMembers(roomId, matches) {
+      const isIn = ({ rooms, joining }: Connection) =>
+        rooms.has(roomId) || joining?.roomId === roomId;
+      // A closed connection is a member until the last frames it sent have been handled.
+      const candidates = new Set([...(rooms.get(roomId)?.members ?? []), ...connections]);
+      // Ask about all of them first, so that nobody is removed if `matches` throws. Only `true`
+      // counts, because a promise, which JavaScript lets through, would remove everyone.
+      const removed = [...candidates].filter((c) => isIn(c) && matches(c.request) === true);
+      for (const connection of removed) {
+        if (connection.joining?.roomId === roomId) connection.joining.isRevoked = true;
+        shutOut(connection, roomId, "Removed from this room");
+      }
+      return removed.length;
     },
     roomSize(roomId) {
       return rooms.size(roomId);

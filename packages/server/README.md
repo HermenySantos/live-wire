@@ -72,6 +72,16 @@ those per address in your proxy.
 - `onJoin({ request, roomId })` and `onEmit({ request, roomId, type, data })` answer `true` to
   allow. They may be async. Without them, everything is allowed.
 - `onJoin` runs again on every rejoin after a drop or a gap. A refused member leaves the room.
+- `server.removeMembers(roomId, (request) => ...)` takes members out at once, for example after a ban.
+  Change what `onJoin` answers first, because that is what keeps them out:
+
+  ```ts
+  banned.add(userId); // onJoin refuses who is in here
+  server.removeMembers("chat:1", (request) => userIds.get(request) === userId);
+  ```
+
+  It returns how many connections it removed. It only knows the ones on this server, so with several
+  servers call it on each, for example through a Redis channel of your own.
 - `onEmit` runs on every emit, so look a user up once and keep the result:
 
   ```ts

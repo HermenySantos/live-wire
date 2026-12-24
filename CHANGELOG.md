@@ -11,6 +11,9 @@ protocol has its own version, which client and server agree on when they connect
 
 ### Added
 
+- **`server.removeMembers(roomId, matches)`** takes members out of a room at once, for example after a ban.
+  They get `join_forbidden`, which 0.1 clients understand too. It works on one server, so with
+  several call it on each.
 - **Limits on emits per person and per event.** `limitBy` names the person behind a connection, and all of
   that person's connections share one limit, also after a reconnect. `maxEmitsPerMinute` sets a stricter
   limit for some events, such as `{ question: 3 }`. Use both if strangers can send moderated events.

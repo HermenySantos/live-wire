@@ -56,7 +56,8 @@ Node 20 has no `WebSocket`. Pass one there: `createLiveWireClient({ url, events,
   `rate_limited`, `queue_full`, `moderate_forbidden`, `not_pending`, `unknown_event`, `invalid_payload` and the
   other codes in [ADR 0001](https://github.com/HermenySantos/live-wire/blob/main/docs/design/0001-architecture.md#errors).
 - After `join_forbidden` or `too_many_rooms` the client is out of the room and does not ask for
-  it again. This can also answer an automatic rejoin. Call `join` to try again.
+  it again. This can also answer an automatic rejoin, and `join_forbidden` also comes when the server
+  removes this client from a room it is in. Call `join` to try again.
 - `rate_limited`: the emit was over the server's limit per second and is lost. The connection is fine.
 - `frame_too_large`: an emit was over the server's size limit. It is lost, and the client
   reconnects.
