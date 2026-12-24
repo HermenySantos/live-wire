@@ -7,9 +7,10 @@
 Zod. The server and the browser both get full type safety and runtime validation, with no
 hand-written message types and no drift between the two ends of the wire.
 
-> **Status: early.** Version 0.1.0 is ready and not on npm yet. It has replay, reconnect,
-> back-pressure, authorization hooks and moderation, on one server or on several with Redis or NATS.
-> No real event has run on it so far, and APIs may change between 0.x versions. What is in 0.1.0, and what is missing, is in the [changelog](./CHANGELOG.md).
+> **Status: early.** Version 0.1.0 is [on npm](https://www.npmjs.com/org/live-wire). It has replay,
+> reconnect, back-pressure, authorization hooks and moderation, on one server or on several with Redis
+> or NATS. No real event has run on it so far, and APIs may change between 0.x versions. What is in
+> 0.1.0, and what is missing, is in the [changelog](./CHANGELOG.md).
 
 ## Why
 
@@ -30,7 +31,13 @@ modes are predictable:
 
 ## Quick start
 
-Requires Node 20+ and pnpm (`corepack enable`).
+```sh
+npm install @live-wire/server @live-wire/core zod   # on the server
+npm install @live-wire/client @live-wire/core zod   # in the browser app
+```
+
+Then follow the [example](#example) below. To try the demos in this repository, you need Node 20+ and
+pnpm (`corepack enable`):
 
 ```sh
 git clone https://github.com/HermenySantos/live-wire.git
@@ -304,7 +311,7 @@ room expires. The full design, including ordering, replay, back-pressure and mod
 - [x] [Scaling write-up](./docs/scaling.md): one server, then Redis, then a broker
 - [x] ESM builds of every package, tested as an outside project installs them
 - [x] React hooks and a [live Q&A example](./examples/live-qa) with moderation
-- [ ] First [release](./docs/releasing.md) on npm
+- [x] First [release](./docs/releasing.md) on npm
 
 Week by week plan: [ROADMAP.md](./ROADMAP.md).
 
