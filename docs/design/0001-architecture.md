@@ -141,18 +141,20 @@ is for logs, and is kept short however bad the input was.
 
 ### Limits
 
-| limit                      | value                               | over the limit              |
-| -------------------------- | ----------------------------------- | --------------------------- |
-| incoming frame             | 64 KiB (`maxPayloadBytes`)          | connection closed with 1009 |
-| rooms per connection       | 32 (`maxRoomsPerConnection`)        | `too_many_rooms`            |
-| emits per connection       | 20 per second (`maxEmitsPerSecond`) | `rate_limited`              |
-| bytes waiting for a client | 1 MiB (`highWaterMarkBytes`)        | see Back-pressure           |
-| events waiting per room    | 1,000 (`maxPendingPerRoom`)         | `queue_full`                |
-| room id                    | 1 to 128 of `[A-Za-z0-9_.:-]`       | `invalid_envelope`          |
-| event name                 | 1 to 64 characters                  | `defineEvents` throws       |
-| payload nesting            | 64 arrays and objects               | `invalid_payload`           |
+| limit                      | value                                       | over the limit              |
+| -------------------------- | ------------------------------------------- | --------------------------- |
+| incoming frame             | 64 KiB (`maxPayloadBytes`)                  | connection closed with 1009 |
+| rooms per connection       | 32 (`maxRoomsPerConnection`)                | `too_many_rooms`            |
+| emits per connection       | 20 per second (`maxEmitsPerSecond`)         | `rate_limited`              |
+| joins per connection       | 10 per second (`maxJoinsPerSecond`)         | the connection waits        |
+| invalid frames             | 10 per second (`maxInvalidFramesPerSecond`) | the connection waits        |
+| bytes waiting for a client | 1 MiB (`highWaterMarkBytes`)                | see Back-pressure           |
+| events waiting per room    | 1,000 (`maxPendingPerRoom`)                 | `queue_full`                |
+| room id                    | 1 to 128 of `[A-Za-z0-9_.:-]`               | `invalid_envelope`          |
+| event name                 | 1 to 64 characters                          | `defineEvents` throws       |
+| payload nesting            | 64 arrays and objects                       | `invalid_payload`           |
 
-- The first five are server options. The rest are part of the protocol, because both ends
+- The first seven are server options. The rest are part of the protocol, because both ends
   check them and must agree.
 - The frame limit counts UTF-8 bytes of the whole frame, envelope included. It is enforced by
   `ws` before the frame is held in memory. 64 KiB is far above a chat message or a vote, and
@@ -168,10 +170,21 @@ is for logs, and is kept short however bad the input was.
   - It is checked before `onEmit`, so a flood never reaches the application's own lookups. An emit
     that `onEmit` or the queue then refuses has used up its place, and so has one to a room the
     connection is not in.
-  - It protects rooms, hooks and moderators. It does not protect the server's CPU, which still
-    reads and validates every frame, and it does not count joins or invalid frames.
+  - It protects rooms, hooks and moderators. The server still reads and validates every frame.
   - It is per connection, and one person can open many. A limit per user or per address belongs
     in `onEmit`, which gets the request, or in a proxy.
+- Joins and invalid frames reach no other client, but a join costs an `onJoin` lookup and up to a
+  whole replay, and an invalid frame costs a decode and an answer. Both have a token bucket too.
+  - Over the limit the server waits, and reads nothing more from that connection until it goes on. An
+    emit is refused instead, because a late vote may be worse than none. A late join is still what
+    the client wants. A refusal would need a retry timer in the client, and a 0.1 client would wait
+    for its `join` forever, because it does not take `rate_limited` for an answer to one.
+  - The join bucket holds at least `maxRoomsPerConnection`, so a client that reconnects gets all of
+    its rooms back without waiting.
+  - A frame that was read before the connection closed no longer waits. Otherwise a flooder would
+    stay a member of its rooms for as long as its last frames take.
+  - `leave`, `ping` and `moderate` are not limited. They are cheap and call no hook.
+  - `server.metrics()` counts the waits as `throttled`, because no client is told about them.
 - Frames from the server have no size limit of their own. The application controls what it
   broadcasts, and the high-water mark bounds what can wait for one client.
 - Room ids are case-sensitive. No characters need escaping in a Redis key or a URL path. `.`

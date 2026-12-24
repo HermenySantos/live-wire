@@ -3,41 +3,12 @@ import { defineEvents } from "@live-wire/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { z } from "zod";
-import { EmitLimit } from "../src/emit-limit.ts";
 import { createLiveWireServer, type LiveWireServerOptions } from "../src/index.ts";
 
 const events = defineEvents(
   { note: z.object({ n: z.number() }), question: z.object({ n: z.number() }) },
   { question: { moderated: true } },
 );
-
-describe("EmitLimit", () => {
-  function setup(perSecond: number) {
-    let ms = 5000;
-    const limit = new EmitLimit(perSecond, () => ms);
-    const allowed = (tries: number) =>
-      Array.from({ length: tries }, () => limit.take()).filter(Boolean).length;
-    return { allowed, wait: (forMs: number) => (ms += forMs) };
-  }
-
-  it("allows one second's worth at once, then the steady rate", () => {
-    const { allowed, wait } = setup(10);
-    expect(allowed(50)).toBe(10);
-    wait(99);
-    expect(allowed(1)).toBe(0);
-    wait(1);
-    expect(allowed(5)).toBe(1);
-    wait(500);
-    expect(allowed(50)).toBe(5);
-  });
-
-  it("does not save up more than one second's worth", () => {
-    const { allowed, wait } = setup(10);
-    allowed(50);
-    wait(60_000);
-    expect(allowed(50)).toBe(10);
-  });
-});
 
 describe("maxEmitsPerSecond, over real sockets", () => {
   const cleanups: Array<() => unknown> = [];
