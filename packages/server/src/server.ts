@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Server as HttpServer } from "node:http";
+import type { Server as HttpServer, IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -21,6 +21,7 @@ import {
 } from "@live-wire/core";
 import { type RawData, WebSocketServer } from "ws";
 import type { AdapterFactory, Submission } from "./adapter.ts";
+import { EmitLimits } from "./emit-limits.ts";
 import { Heartbeat } from "./heartbeat.ts";
 import {
   ask,
@@ -90,10 +91,26 @@ export interface LiveWireServerOptions<E extends EventMap> {
    * send that many at once. An emit over the limit gets a `rate_limited` error and is not kept,
    * and the connection stays open. It counts every emit, also those that are then refused.
    *
-   * It is per connection, and a person can open several. For a limit per user, or a stricter
-   * one for some events, count in `onEmit`.
+   * It is per connection, and a person can open several: see `limitBy`. For a stricter limit on
+   * some events, see `maxEmitsPerMinute`.
    */
   readonly maxEmitsPerSecond?: number;
+  /**
+   * A stricter limit for some events, on top of `maxEmitsPerSecond`. For example
+   * `{ question: 3 }` lets each connection, or each person with `limitBy`, send 3 questions at
+   * once and then one every 20 seconds. Over the limit is `rate_limited` too. Set it for
+   * moderated events, or one client can fill a room's queue.
+   */
+  readonly maxEmitsPerMinute?: { readonly [K in EventName<E>]?: number };
+  /**
+   * Names the person behind a connection, for example by user id or address. All connections with
+   * the same name then share the limits on emits, also after a reconnect. Without a name, a
+   * connection has its own limits. Each server counts for itself.
+   *
+   * It is called for every emit and cannot be async. Look the user up in `onJoin`, and keep it in
+   * a `WeakMap` under the request.
+   */
+  readonly limitBy?: (request: IncomingMessage) => string | undefined;
   /**
    * Joins a single connection may make per second. Defaults to 10. It may first make as many at
    * once as it may have rooms, so a client that reconnects gets all of its rooms back without
@@ -168,7 +185,8 @@ export interface LiveWireServerOptions<E extends EventMap> {
   readonly onModeration?: (record: ModerationRecord<E>) => void | Promise<void>;
   /**
    * Called when `onJoin`, `onEmit` or `onModeration` throws or rejects. After a failed `onJoin`
-   * or `onEmit` the attempt is refused, and the client is not told why. Defaults to
+   * or `onEmit` the attempt is refused, and the client is not told why. Also called when
+   * `limitBy` throws, and the emit then counts for its connection only. Defaults to
    * `console.error`. Do not throw from it.
    */
   readonly onHookError?: (error: unknown) => void;
@@ -235,6 +253,9 @@ export interface LiveWireServer<E extends EventMap> {
 type JoinMessage = Extract<RawClientMessage, { kind: "join" }>;
 type ModerateMessage = Extract<RawClientMessage, { kind: "moderate" }>;
 
+/** How often to forget the people that `limitBy` named and that are gone. */
+const SWEEP_LIMITS_MS = 60_000;
+
 /** The longest wait a Node timer can do. It turns anything above into 1 ms. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
@@ -265,6 +286,8 @@ export async function createLiveWireServer<E extends EventMap>(
     highWaterMarkBytes = 1024 * 1024,
     heartbeatMs = 30_000,
     maxPendingPerRoom = 1000,
+    maxEmitsPerMinute = {},
+    limitBy,
     onJoin,
     onEmit,
     onModeration,
@@ -291,6 +314,16 @@ export async function createLiveWireServer<E extends EventMap>(
 
   if (!Number.isInteger(heartbeatMs) || heartbeatMs < 1 || heartbeatMs > MAX_TIMER_MS) {
     throw new RangeError(`heartbeatMs must be 1 to ${MAX_TIMER_MS}, got ${heartbeatMs}`);
+  }
+
+  const perMinute = new Map<string, number>();
+  for (const [name, value] of Object.entries<number | undefined>(maxEmitsPerMinute)) {
+    if (!events.has(name)) throw new TypeError(`maxEmitsPerMinute: unknown event "${name}"`);
+    if (value === undefined) continue;
+    if (!Number.isInteger(value) || value < 1) {
+      throw new RangeError(`maxEmitsPerMinute.${name} must be a positive integer, got ${value}`);
+    }
+    perMinute.set(name, value);
   }
 
   const moderated = events.names.filter((name) => events.moderated(name));
@@ -335,6 +368,7 @@ export async function createLiveWireServer<E extends EventMap>(
   const counters: DeliveryCounters = { dropped: 0, coalesced: 0, slowDisconnects: 0 };
   let deadDisconnects = 0;
   let throttled = 0;
+  const emitLimits = new EmitLimits(maxEmitsPerSecond, perMinute);
 
   const socketOptions = {
     maxPayload: maxPayloadBytes,
@@ -379,6 +413,18 @@ export async function createLiveWireServer<E extends EventMap>(
     });
   }
 
+  function personBehind(request: IncomingMessage): string | undefined {
+    try {
+      const person: unknown = limitBy?.(request);
+      // A promise, which JavaScript lets through, would be a new person for every emit.
+      if (person === undefined || typeof person === "string") return person;
+      throw new TypeError("limitBy must return a string or undefined");
+    } catch (error) {
+      onHookError(error);
+      return undefined;
+    }
+  }
+
   function report(roomId: string, item: Submission, at: number, step: ModerationStep): void {
     if (!onModeration) return;
     const { id, type, data, submittedBy } = item;
@@ -402,7 +448,6 @@ export async function createLiveWireServer<E extends EventMap>(
     const outbox = new Outbox(socket, highWaterMarkBytes, counters);
     const connection: Connection = { outbox, rooms: new Set() };
     connections.add(connection);
-    const emitLimit = new TokenBucket(maxEmitsPerSecond);
     // A client that reconnects asks for all of its rooms at once, which must not take longer.
     const joinBurst = Math.max(maxJoinsPerSecond, maxRoomsPerConnection);
     const joinLimit = new TokenBucket(maxJoinsPerSecond, joinBurst);
@@ -626,12 +671,17 @@ export async function createLiveWireServer<E extends EventMap>(
         }
         case "emit": {
           // First, so that a flood costs as little as possible and never reaches a hook.
-          if (!emitLimit.take()) {
+          const overLimit = emitLimits.take(connection, personBehind(request), message.type);
+          if (overLimit) {
+            const most =
+              overLimit === "second"
+                ? `${maxEmitsPerSecond} events per second`
+                : `${perMinute.get(message.type)} "${message.type}" events per minute`;
             send({
               v: PROTOCOL_VERSION,
               kind: "error",
               code: "rate_limited",
-              message: `A connection may emit at most ${maxEmitsPerSecond} events per second`,
+              message: `You may emit at most ${most}`,
               roomId: message.roomId,
             });
             return;
@@ -702,6 +752,8 @@ export async function createLiveWireServer<E extends EventMap>(
     }
   }
 
+  const sweep = setInterval(() => emitLimits.sweep(), SWEEP_LIMITS_MS).unref();
+
   const address = (options.server?.address() ?? wss.address()) as AddressInfo | string | null;
   const port = typeof address === "object" && address ? address.port : 0;
 
@@ -740,6 +792,7 @@ export async function createLiveWireServer<E extends EventMap>(
     },
     async close() {
       closing = true;
+      clearInterval(sweep);
       rooms.clear();
       for (const client of wss.clients) client.terminate();
       try {
