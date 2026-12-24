@@ -30,6 +30,8 @@ export {
   type EventEnvelope,
   errorCodeSchema,
   eventTypeSchema,
+  type ModerationDecision,
+  moderationDecisionSchema,
   type PendingEnvelope,
   PROTOCOL_VERSION,
   type RawClientMessage,

@@ -68,12 +68,12 @@ export class MemoryAdapter implements Adapter {
     const state = this.#rooms.get(roomId)?.state;
     if (!state?.queue.get(item.id)) return undefined;
     const seq = state.addEvent({ type: item.type, data: item.data, ts });
-    state.resolve(item.id);
+    state.resolve(item.id, "approved");
     return seq;
   }
 
   async reject(roomId: string, item: PendingItem): Promise<boolean> {
-    return this.#rooms.get(roomId)?.state.resolve(item.id) !== undefined;
+    return this.#rooms.get(roomId)?.state.resolve(item.id, "rejected") !== undefined;
   }
 
   async close(): Promise<void> {
@@ -85,7 +85,7 @@ export class MemoryAdapter implements Adapter {
     const listener: RoomListener = {
       onEvent: (event) => room.listener?.onEvent(event),
       onPending: () => room.listener?.onPending(),
-      onResolved: (item) => room.listener?.onResolved(item),
+      onResolved: (item, decision) => room.listener?.onResolved(item, decision),
       onReset: () => room.listener?.onReset(),
     };
     const { replayBufferSize } = this.#context;

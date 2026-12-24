@@ -104,7 +104,7 @@ export class RoomMirror {
     if (change.rev <= this.#rev) return true; // a sync was faster
     this.#rev = change.rev;
     if (change.kind === "event") this.#state.addEvent(change.event);
-    else if (change.kind === "resolved") this.#state.resolve(change.name);
+    else if (change.kind === "resolved") this.#state.resolve(change.name, change.decision);
     else this.#addPending({ id: change.name, rev: change.rev, event: change.event });
     return true;
   }
@@ -123,6 +123,7 @@ export class RoomMirror {
     }
     for (const event of events) state.addEvent(event);
     const waiting = new Set(queue.map(({ id }) => id));
+    // Redis keeps no record of what was decided, so the senders of these are not told.
     for (const { id } of [...state.queue.after(0)]) if (!waiting.has(id)) state.resolve(id);
     for (const queued of queue) if (!state.queue.get(queued.id)) this.#addPending(queued);
   }
