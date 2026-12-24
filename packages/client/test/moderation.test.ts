@@ -100,6 +100,28 @@ describe("moderating client", () => {
     expect(queues.at(-1)).toEqual(["a"]);
   });
 
+  it("tells the app which of its emits a decision or an error is about", () => {
+    const { client, socket } = setup();
+    socket.receive(joined());
+    const decisions: unknown[] = [];
+    const errors: unknown[] = [];
+    const stop = client.onDecision((decision) => decisions.push(decision));
+    client.onError(({ code, emitId }) => errors.push({ code, emitId }));
+    const ids = ["a", "b", "c"].map((text) => client.emit("r", "question", { text }));
+    expect(new Set(ids).size).toBe(3);
+
+    socket.receive(frame("decided", { emitId: ids[1], decision: "rejected" }));
+    socket.receive(frame("error", { code: "queue_full", message: "full", emitId: ids[2] }));
+    socket.receive(frame("error", { code: "not_in_room", message: "from a 0.1 server" }));
+    stop();
+    socket.receive(frame("decided", { emitId: ids[0], decision: "approved" }));
+    expect(decisions).toEqual([{ roomId: "r", emitId: ids[1], decision: "rejected" }]);
+    expect(errors).toEqual([
+      { code: "queue_full", emitId: ids[2] },
+      { code: "not_in_room", emitId: undefined },
+    ]);
+  });
+
   it("refuses a decision that is invalid or made offline", () => {
     const { client, socket } = setup();
     expect(() => client.approve("no spaces", "a")).toThrow(TypeError);

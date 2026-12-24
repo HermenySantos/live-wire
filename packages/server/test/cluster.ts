@@ -50,6 +50,8 @@ export function cluster(adapter: () => AdapterFactory) {
     client.on("question", (text, { seq }) => heard.push(`${seq}:${text}`));
     const codes: string[] = [];
     client.onError(({ code }) => codes.push(code));
+    const decisions: string[] = [];
+    client.onDecision(({ emitId, decision }) => decisions.push(`${emitId}:${decision}`));
     const resyncs: number[] = [];
     client.onResync(({ seq }) => resyncs.push(seq));
     let queue: readonly PendingEvent<Events>[] = [];
@@ -58,7 +60,7 @@ export function cluster(adapter: () => AdapterFactory) {
     });
     const waiting = () => queue.map(({ data }) => data);
     const find = (text: string) => queue.find(({ data }) => data === text)?.id ?? "missing";
-    return { client, heard, codes, resyncs, waiting, find };
+    return { client, heard, codes, decisions, resyncs, waiting, find };
   }
 
   async function join(server: LiveWireServer<Events>, user?: string, roomId = "r") {

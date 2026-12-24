@@ -10,7 +10,7 @@ import { type CommandParser, defineScript } from "@redis/client";
 //   KEYS[3]  hash: the moderation queue, from event id to "<rev> <event>".
 //
 // `rev` counts every change to a room: events, and what enters and leaves the queue. Changes are
-// published as "<epoch> <rev> <kind> <seq or id> <event>", so that a process that missed one can
+// published as "<epoch> <rev> <kind> <seq or id> <event or decision>", so that a process that missed one can
 // tell from the next.
 
 /** A key that a script has just created gets the time to live that the room has left. */
@@ -59,9 +59,11 @@ return 1`;
 const DECIDE = `${EXPIRE_WITH_ROOM}${PUBLISH}${APPEND_EVENT}
 local epoch = redis.call('HGET', KEYS[1], 'epoch')
 if not epoch or redis.call('HDEL', KEYS[3], ARGV[2]) == 0 then return -1 end
-local seq = 0
-if ARGV[3] ~= '' then seq = appendEvent(epoch, ARGV[3], tonumber(ARGV[4])) end
-publish(epoch, 'resolved', ARGV[2], '')
+local seq, decision = 0, 'rejected'
+if ARGV[3] ~= '' then
+  seq, decision = appendEvent(epoch, ARGV[3], tonumber(ARGV[4])), 'approved'
+end
+publish(epoch, 'resolved', ARGV[2], decision)
 return seq`;
 
 /**

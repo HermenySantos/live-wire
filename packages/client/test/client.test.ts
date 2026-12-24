@@ -102,13 +102,14 @@ describe("client", () => {
   it("validates emits locally before sending", async () => {
     const { client, socket } = setup();
     await client.ready;
-    client.emit("r", "ping", { n: 1 });
+    const emitId = client.emit("r", "ping", { n: 1 });
     expect(JSON.parse(socket.sent[0] ?? "")).toEqual({
       v: 1,
       kind: "emit",
       roomId: "r",
       type: "ping",
       data: { n: 1 },
+      emitId,
     });
     // @ts-expect-error n must be a number
     expect(() => client.emit("r", "ping", { n: "1" })).toThrow(TypeError);

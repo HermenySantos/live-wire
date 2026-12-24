@@ -11,6 +11,9 @@ protocol has its own version, which client and server agree on when they connect
 
 ### Added
 
+- **Senders hear what a moderator decided.** `client.emit` now returns an id, and `client.onDecision` says
+  whether that event was approved or rejected. `client.onError` names the refused emit with the same id.
+  A sender that left the room or reconnected in the meantime is not told.
 - **`server.removeMembers(roomId, matches)`** takes members out of a room at once, for example after a ban.
   They get `join_forbidden`, which 0.1 clients understand too. It works on one server, so with
   several call it on each.
@@ -21,6 +24,23 @@ protocol has its own version, which client and server agree on when they connect
   second (`maxJoinsPerSecond`, `maxInvalidFramesPerSecond`). Over that, the server makes it wait and
   refuses nothing. A client can still join `maxRoomsPerConnection` rooms at once, so reconnecting is as fast
   as before. `server.metrics()` counts the waits as `throttled`.
+
+### Changed
+
+- `RoomListener.onResolved` gets the decision as a second argument, and `RoomState.resolve` takes one. If you
+  wrote your own adapter, it still compiles and works, but senders are not told until you pass it.
+
+### Compatibility
+
+The wire protocol is still version 1. Clients and servers of 0.1 and 0.2 work together, also on one Redis or
+NATS. What is new needs 0.2 on both ends.
+
+### Known gaps
+
+- `limitBy` and `removeMembers` work on one server at a time.
+- Redis Cluster is not supported, and `@live-wire/nats` was tested with up to 1,000 rooms at a time.
+- Load tests ran on a single machine, without real networks or phones. See
+  [Scaling live-wire](./docs/scaling.md).
 
 ## 0.1.0
 

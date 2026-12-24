@@ -29,6 +29,8 @@ export interface DecodeError {
   readonly roomId?: string;
   /** The refused event's place in the room, on frames from the server. */
   readonly seq?: number;
+  /** The refused emit's id, on frames from a client that sends one. */
+  readonly emitId?: string;
 }
 
 export type DecodeResult<T> =
@@ -82,9 +84,10 @@ function decodeWith<S extends z.ZodType, E extends EventMap, T>(
     data?: unknown;
     roomId?: string;
     seq?: number;
+    emitId?: string;
   };
   if (message.kind === "emit" || message.kind === "event" || message.kind === "pending") {
-    const { type = "", roomId, seq } = message;
+    const { type = "", roomId, seq, emitId } = message;
     const refuse = (code: DecodeError["code"], reason: string): DecodeResult<T> => ({
       ok: false,
       error: {
@@ -92,6 +95,7 @@ function decodeWith<S extends z.ZodType, E extends EventMap, T>(
         message: reason,
         ...(roomId === undefined ? {} : { roomId }),
         ...(seq === undefined ? {} : { seq }),
+        ...(emitId === undefined ? {} : { emitId }),
       },
     });
     if (!registry.has(type)) return refuse("unknown_event", `Unknown event "${type}"`);

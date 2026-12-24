@@ -66,6 +66,16 @@ function Ask() {
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
   useEffect(() => client.onError((error) => setNote(describe(error))), []);
+  useEffect(
+    () =>
+      client.onDecision(({ decision }) => {
+        const isApproved = decision === "approved";
+        setNote(
+          isApproved ? "The host picked your question." : "The host passed on your question.",
+        );
+      }),
+    [],
+  );
 
   function submit(event: FormEvent) {
     event.preventDefault();

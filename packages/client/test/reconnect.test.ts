@@ -131,7 +131,7 @@ describe("client reconnect", () => {
     expect(sent(socketAt(1))).toEqual([
       { v: 1, kind: "join", roomId: "a", sinceSeq: 2 },
       { v: 1, kind: "join", roomId: "b", sinceSeq: 0 },
-      { v: 1, kind: "emit", roomId: "a", type: "ping", data: { n: 1 } },
+      { v: 1, kind: "emit", roomId: "a", type: "ping", data: { n: 1 }, emitId: "1" },
     ]);
     expect(client.lastSeq("gone")).toBe(0);
   });

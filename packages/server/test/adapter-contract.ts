@@ -18,7 +18,7 @@ export function record() {
       heard.push(`${seq}:${type}:${JSON.stringify(JSON.parse(frame).data)}`);
     },
     onPending: () => heard.push("pending"),
-    onResolved: ({ id }) => heard.push(`resolved ${id}`),
+    onResolved: ({ id }, decision) => heard.push(`${decision ?? "resolved"} ${id}`),
     onReset: () => heard.push("reset"),
   };
   return { heard, listener };
@@ -100,7 +100,7 @@ export function describeAdapter(name: string, factory: () => AdapterFactory): vo
       expect(await adapter.submit("r", submission("c"))).toBe("queued");
       await expect
         .poll(() => heard)
-        .toEqual(["pending", "pending", '1:chat:"b"', "resolved b", "resolved a", "pending"]);
+        .toEqual(["pending", "pending", '1:chat:"b"', "approved b", "rejected a", "pending"]);
       expect(view.replay.timeOf(1)).toBe(9);
     });
 

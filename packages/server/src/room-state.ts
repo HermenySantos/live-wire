@@ -1,4 +1,4 @@
-import { encode, PROTOCOL_VERSION } from "@live-wire/core";
+import { encode, type ModerationDecision, PROTOCOL_VERSION } from "@live-wire/core";
 import type { AcceptedEvent, RoomListener, RoomView, Submission } from "./adapter.ts";
 import { ModerationQueue, type PendingItem } from "./moderation-queue.ts";
 import { ReplayBuffer } from "./replay-buffer.ts";
@@ -50,10 +50,13 @@ export class RoomState implements RoomView {
     this.#listener.onPending();
   }
 
-  /** Take an event out of the queue. Undefined if it is not there. */
-  resolve(id: string): PendingItem | undefined {
+  /**
+   * Take an event out of the queue. Undefined if it is not there. Without a decision, its sender
+   * does not hear about it.
+   */
+  resolve(id: string, decision?: ModerationDecision): PendingItem | undefined {
     const item = this.#queue.take(id);
-    if (item) this.#listener.onResolved(item);
+    if (item) this.#listener.onResolved(item, decision);
     return item;
   }
 

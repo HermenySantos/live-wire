@@ -66,6 +66,17 @@ export function itSharesRooms({ start, connect, join, errors }: ReturnType<typeo
     expect(log).toContainEqual(["approved", "y", false]);
   });
 
+  it("tells a sender what a moderator on another server decided", async () => {
+    const [a, b] = await Promise.all([start(), start()]);
+    const [ann, bob, mod] = [await join(a), await join(a), await join(b, "mod")];
+    const ids = ["x", "y"].map((text) => ann.client.emit("r", "question", text));
+    await expect.poll(mod.waiting).toEqual(["x", "y"]);
+    mod.client.reject("r", mod.find("x"));
+    mod.client.approve("r", mod.find("y"));
+    await expect.poll(() => ann.decisions).toEqual([`${ids[0]}:rejected`, `${ids[1]}:approved`]);
+    expect([...bob.decisions, ...mod.decisions]).toEqual([]);
+  });
+
   it("shows a moderator who joins late what was submitted on another server", async () => {
     const [a, b] = await Promise.all([start(), start()]);
     const ann = await join(a);

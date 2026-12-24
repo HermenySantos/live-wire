@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import type { ModerationDecision } from "@live-wire/core";
 import type { ModerationQueue, PendingItem } from "./moderation-queue.ts";
 import type { ReplayBuffer } from "./replay-buffer.ts";
 
@@ -49,8 +50,12 @@ export interface RoomListener {
   onEvent(event: SequencedEvent): void;
   /** Something was added to the moderation queue. */
   onPending(): void;
-  /** An event left the moderation queue, by either decision. */
-  onResolved(item: PendingItem): void;
+  /**
+   * An event left the moderation queue. The decision is undefined if this process only found out
+   * that the event is gone. The sender is then not told. An approved event has been through
+   * `onEvent` before this.
+   */
+  onResolved(item: PendingItem, decision: ModerationDecision | undefined): void;
   /**
    * The view was replaced: the room was lost and starts again under a new epoch, or this
    * process fell too far behind to catch up. Members have to resync.

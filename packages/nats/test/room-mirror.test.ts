@@ -132,7 +132,7 @@ describe("RoomMirror", () => {
     expect(waiting()).toEqual(["a"]);
     mirror.receive("e1", event(1, "a"));
     mirror.receive("e1", queued(3, "a", "closed"));
-    expect(heard).toEqual(["pending", "1:chat:1", "resolved a"]);
+    expect(heard).toEqual(["pending", "1:chat:1", "approved a"]);
     expect([...mirror.unpublished(0)]).toEqual([]);
   });
 
@@ -148,7 +148,7 @@ describe("RoomMirror", () => {
       queued(8, "new"),
     ];
     await answer(snapshot([], { queueRev: 8, queue }));
-    expect(heard).toEqual(["resolved gone", "resolved rejected", "pending"]);
+    expect(heard).toEqual(["rejected gone", "rejected rejected", "pending"]);
     expect(waiting()).toEqual(["approved", "kept", "new"]);
   });
 
