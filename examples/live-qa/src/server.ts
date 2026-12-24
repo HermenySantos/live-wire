@@ -81,6 +81,9 @@ export async function startQaServer(port = 0): Promise<QaServer> {
       if (roomId !== QA_ROOM) return false;
       return isHost(request) ? "moderator" : true;
     },
+    // Everyone gets a few questions, so that nobody can fill the host's queue. An app with a login
+    // would also set `limitBy`, to count per user and not per connection.
+    maxEmitsPerMinute: { question: 5 },
     // Anyone may ask. Only the host may say that a question is answered.
     onEmit: ({ request, type }) => type === "question" || isHost(request),
   });
