@@ -7,6 +7,15 @@ Until 1.0, a minor version (0.2.0) may break your code and a patch version (0.1.
 protocol has its own version, which client and server agree on when they connect. See
 [version negotiation](./docs/design/0001-architecture.md#version-negotiation).
 
+## 0.2.0 (not released yet)
+
+### Added
+
+- **Limits on joins and invalid frames.** A connection may make 10 joins and send 10 invalid frames per
+  second (`maxJoinsPerSecond`, `maxInvalidFramesPerSecond`). Over that, the server makes it wait and
+  refuses nothing. A client can still join `maxRoomsPerConnection` rooms at once, so reconnecting is as fast
+  as before. `server.metrics()` counts the waits as `throttled`.
+
 ## 0.1.0
 
 The first release. Wire protocol version 1.
