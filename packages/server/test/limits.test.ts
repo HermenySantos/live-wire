@@ -61,14 +61,18 @@ describe("limits, over real sockets", () => {
     await small.close();
   });
 
-  it.each(["maxPayloadBytes", "maxRoomsPerConnection", "maxEmitsPerSecond", "highWaterMarkBytes"])(
-    "refuses a %s that would switch the limit off",
-    async (name) => {
-      for (const value of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-        await expect(createLiveWireServer({ events, [name]: value })).rejects.toThrow(RangeError);
-      }
-    },
-  );
+  it.each([
+    "maxPayloadBytes",
+    "maxRoomsPerConnection",
+    "maxEmitsPerSecond",
+    "maxJoinsPerSecond",
+    "maxInvalidFramesPerSecond",
+    "highWaterMarkBytes",
+  ])("refuses a %s that would switch the limit off", async (name) => {
+    for (const value of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(createLiveWireServer({ events, [name]: value })).rejects.toThrow(RangeError);
+    }
+  });
 
   it("tells the app its emit was too large, then reconnects", async () => {
     const client = createLiveWireClient({

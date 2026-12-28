@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   CLOSE_TRY_AGAIN_LATER,
   CLOSE_UNSUPPORTED_VERSION,
+  type DecodeError,
   decodeClientMessage,
   type EmitMessage,
   type EventData,
@@ -19,7 +21,6 @@ import {
 } from "@live-wire/core";
 import { type RawData, WebSocketServer } from "ws";
 import type { AdapterFactory, Submission } from "./adapter.ts";
-import { EmitLimit } from "./emit-limit.ts";
 import { Heartbeat } from "./heartbeat.ts";
 import {
   ask,
@@ -34,6 +35,7 @@ import { Inbox } from "./inbox.ts";
 import { MemoryAdapter } from "./memory-adapter.ts";
 import { type DeliveryCounters, Outbox } from "./outbox.ts";
 import { type Room, RoomRegistry } from "./rooms.ts";
+import { TokenBucket } from "./token-bucket.ts";
 
 /** What happened on one `join` with `sinceSeq`. Reported through `onRejoin`. */
 export interface RejoinReport {
@@ -92,6 +94,19 @@ export interface LiveWireServerOptions<E extends EventMap> {
    * one for some events, count in `onEmit`.
    */
   readonly maxEmitsPerSecond?: number;
+  /**
+   * Joins a single connection may make per second. Defaults to 10. It may first make as many at
+   * once as it may have rooms, so a client that reconnects gets all of its rooms back without
+   * waiting. A join over the limit is not refused. It waits, and so does everything the
+   * connection sends after it.
+   */
+  readonly maxJoinsPerSecond?: number;
+  /**
+   * Frames a single connection may send per second that are not valid: not JSON, an unknown
+   * event, or a payload that does not match its schema. Defaults to 10. Over the limit, the
+   * connection waits, as for `maxJoinsPerSecond`.
+   */
+  readonly maxInvalidFramesPerSecond?: number;
   /** Event frames each room keeps for replay on rejoin. Defaults to 1,000. */
   readonly replayBufferSize?: number;
   /**
@@ -190,6 +205,8 @@ export interface LiveWireMetrics {
   readonly slowDisconnects: number;
   /** Total connections dropped because nothing was heard from them, see `heartbeatMs`. */
   readonly deadDisconnects: number;
+  /** Total joins and invalid frames that had to wait, see `maxJoinsPerSecond`. */
+  readonly throttled: number;
 }
 
 export interface LiveWireServer<E extends EventMap> {
@@ -241,6 +258,8 @@ export async function createLiveWireServer<E extends EventMap>(
     maxPayloadBytes = 64 * 1024,
     maxRoomsPerConnection = 32,
     maxEmitsPerSecond = 20,
+    maxJoinsPerSecond = 10,
+    maxInvalidFramesPerSecond = 10,
     replayBufferSize = 1000,
     roomGraceMs = 30_000,
     highWaterMarkBytes = 1024 * 1024,
@@ -259,6 +278,8 @@ export async function createLiveWireServer<E extends EventMap>(
     maxPayloadBytes,
     maxRoomsPerConnection,
     maxEmitsPerSecond,
+    maxJoinsPerSecond,
+    maxInvalidFramesPerSecond,
     highWaterMarkBytes,
     maxPendingPerRoom,
   };
@@ -313,6 +334,7 @@ export async function createLiveWireServer<E extends EventMap>(
   const connections = new Set<Connection>();
   const counters: DeliveryCounters = { dropped: 0, coalesced: 0, slowDisconnects: 0 };
   let deadDisconnects = 0;
+  let throttled = 0;
 
   const socketOptions = {
     maxPayload: maxPayloadBytes,
@@ -380,7 +402,11 @@ export async function createLiveWireServer<E extends EventMap>(
     const outbox = new Outbox(socket, highWaterMarkBytes, counters);
     const connection: Connection = { outbox, rooms: new Set() };
     connections.add(connection);
-    const emitLimit = new EmitLimit(maxEmitsPerSecond);
+    const emitLimit = new TokenBucket(maxEmitsPerSecond);
+    // A client that reconnects asks for all of its rooms at once, which must not take longer.
+    const joinBurst = Math.max(maxJoinsPerSecond, maxRoomsPerConnection);
+    const joinLimit = new TokenBucket(maxJoinsPerSecond, joinBurst);
+    const invalidLimit = new TokenBucket(maxInvalidFramesPerSecond);
     const send = (message: RawServerMessage) => outbox.send(message);
 
     function removeFromRoom(roomId: string): void {
@@ -527,63 +553,72 @@ export async function createLiveWireServer<E extends EventMap>(
       else refuse("not_pending", "This event has already been decided, or the queue was lost");
     }
 
-    function handleFrame(raw: RawData, isBinary: boolean): void | Promise<void> {
-      if (isBinary) {
-        send({
-          v: PROTOCOL_VERSION,
-          kind: "error",
-          code: "invalid_envelope",
-          message: "Binary frames are not supported yet",
-        });
-        return;
-      }
+    /**
+     * Do something once the limit allows it. Nothing more is read from this connection until
+     * then, so a client that floods the server slows down itself and nobody else.
+     */
+    function paced(limit: TokenBucket, action: () => void | Promise<void>): void | Promise<void> {
+      const waitMs = limit.reserve();
+      // What a closed connection sent last is finished at once, or it would stay in its rooms.
+      if (waitMs === 0 || socket.readyState !== socket.OPEN) return action();
+      throttled += 1;
+      return sleep(waitMs, undefined, { ref: false }).then(action);
+    }
 
-      const decoded = decodeClientMessage(events, raw.toString());
-      if (!decoded.ok) {
-        const { code, message, roomId } = decoded.error;
+    function refuseFrame({ code, message, roomId }: DecodeError): void | Promise<void> {
+      return paced(invalidLimit, () =>
         send({
           v: PROTOCOL_VERSION,
           kind: "error",
           code,
           message,
           ...(roomId === undefined ? {} : { roomId }),
+        }),
+      );
+    }
+
+    function handleJoin(message: JoinMessage): void | Promise<void> {
+      const { roomId } = message;
+      if (!connection.rooms.has(roomId) && connection.rooms.size >= maxRoomsPerConnection) {
+        send({
+          v: PROTOCOL_VERSION,
+          kind: "error",
+          code: "too_many_rooms",
+          message: `A connection may join at most ${maxRoomsPerConnection} rooms`,
+          roomId,
         });
         return;
       }
+      if (!onJoin) return join(message, "member");
+      return ask(onJoin, { request, roomId }, onHookError).then((verdict) => {
+        if (verdict === true) return join(message, "member");
+        if (verdict === "moderator") return join(message, "moderator");
+        // A member may be asking for a replay. A refusal then takes it out of the room, so
+        // both ends agree that a refused client is not in it.
+        if (connection.rooms.has(roomId)) removeFromRoom(roomId);
+        send({
+          v: PROTOCOL_VERSION,
+          kind: "error",
+          code: "join_forbidden",
+          message: "Not allowed to join this room",
+          roomId,
+        });
+      });
+    }
+
+    function handleFrame(raw: RawData, isBinary: boolean): void | Promise<void> {
+      if (isBinary) {
+        const message = "Binary frames are not supported yet";
+        return refuseFrame({ code: "invalid_envelope", message });
+      }
+
+      const decoded = decodeClientMessage(events, raw.toString());
+      if (!decoded.ok) return refuseFrame(decoded.error);
 
       const message = decoded.value;
       switch (message.kind) {
-        case "join": {
-          if (
-            !connection.rooms.has(message.roomId) &&
-            connection.rooms.size >= maxRoomsPerConnection
-          ) {
-            send({
-              v: PROTOCOL_VERSION,
-              kind: "error",
-              code: "too_many_rooms",
-              message: `A connection may join at most ${maxRoomsPerConnection} rooms`,
-              roomId: message.roomId,
-            });
-            return;
-          }
-          if (!onJoin) return join(message, "member");
-          const { roomId } = message;
-          return ask(onJoin, { request, roomId }, onHookError).then((verdict) => {
-            if (verdict === true) return join(message, "member");
-            if (verdict === "moderator") return join(message, "moderator");
-            // A member may be asking for a replay. A refusal then takes it out of the room, so
-            // both ends agree that a refused client is not in it.
-            if (connection.rooms.has(roomId)) removeFromRoom(roomId);
-            send({
-              v: PROTOCOL_VERSION,
-              kind: "error",
-              code: "join_forbidden",
-              message: "Not allowed to join this room",
-              roomId,
-            });
-          });
-        }
+        case "join":
+          return paced(joinLimit, () => handleJoin(message));
         case "leave": {
           removeFromRoom(message.roomId);
           send({ v: PROTOCOL_VERSION, kind: "left", roomId: message.roomId });
@@ -700,6 +735,7 @@ export async function createLiveWireServer<E extends EventMap>(
         maxBufferedBytes,
         ...counters,
         deadDisconnects,
+        throttled,
       };
     },
     async close() {

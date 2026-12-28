@@ -25,13 +25,15 @@ Without `onJoin` and `onEmit`, anyone may join any room and send any event.
 
 ## Limits
 
-| limit                | default       | option                  | over the limit                   |
-| -------------------- | ------------- | ----------------------- | -------------------------------- |
-| incoming frame       | 64 KiB        | `maxPayloadBytes`       | connection closed with code 1009 |
-| rooms per connection | 32            | `maxRoomsPerConnection` | `too_many_rooms` error           |
-| emits per connection | 20 per second | `maxEmitsPerSecond`     | `rate_limited` error             |
-| waiting to be sent   | 1 MiB         | `highWaterMarkBytes`    | the event's `delivery` policy    |
-| waiting for approval | 1,000         | `maxPendingPerRoom`     | `queue_full` error               |
+| limit                | default       | option                      | over the limit                   |
+| -------------------- | ------------- | --------------------------- | -------------------------------- |
+| incoming frame       | 64 KiB        | `maxPayloadBytes`           | connection closed with code 1009 |
+| rooms per connection | 32            | `maxRoomsPerConnection`     | `too_many_rooms` error           |
+| emits per connection | 20 per second | `maxEmitsPerSecond`         | `rate_limited` error             |
+| joins per connection | 10 per second | `maxJoinsPerSecond`         | the connection waits             |
+| invalid frames       | 10 per second | `maxInvalidFramesPerSecond` | the connection waits             |
+| waiting to be sent   | 1 MiB         | `highWaterMarkBytes`        | the event's `delivery` policy    |
+| waiting for approval | 1,000         | `maxPendingPerRoom`         | `queue_full` error               |
 
 Fixed by the protocol: a room id is 1 to 128 characters from `A-Z a-z 0-9 _ . : -`, an event
 name is 1 to 64 characters, and a payload nests at most 64 arrays and objects.
@@ -40,6 +42,12 @@ After a quiet second a connection may send its 20 emits at once. Raise the limit
 shared cursors. It is per connection, and one person can open several, so count in `onEmit` for a
 limit per user or a stricter one per event. That matters for moderated events: at 20 per second, one
 connection fills the queue in 50 seconds.
+
+A join over its limit is not lost. The server reads nothing more from that connection until it is due.
+A new connection may join `maxRoomsPerConnection` rooms at once, so a reconnect is not held up.
+
+These limits are per connection. They do not stop somebody who opens thousands of connections: limit
+those per address in your proxy.
 
 ## Authorization
 
@@ -105,7 +113,8 @@ longest outage to cover in seconds plus 10. See [the load test](https://github.c
 - A connection too slow for a `must-deliver` event is closed with code 4008
   (`CLOSE_SLOW_CONSUMER`). The live-wire client reconnects and replays by itself.
 - `server.metrics()` returns `connections`, `slowConnections`, `bufferedBytes`,
-  `maxBufferedBytes`, `dropped`, `coalesced`, `slowDisconnects` and `deadDisconnects`.
+  `maxBufferedBytes`, `dropped`, `coalesced`, `slowDisconnects`, `deadDisconnects` and
+  `throttled` (joins and invalid frames that had to wait).
 
 ## Dead connections
 

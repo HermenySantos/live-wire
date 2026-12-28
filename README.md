@@ -250,7 +250,7 @@ client.onError(({ code, roomId }) => {
 ```
 
 Client and server agree on a protocol version while connecting, with no extra round trip. The
-limits on frame size, emits per second, rooms per connection and room ids are listed in the
+limits on frame size, emits and joins per second, rooms per connection and room ids are listed in the
 [server README](./packages/server#limits).
 
 ## Packages
