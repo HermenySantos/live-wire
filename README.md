@@ -182,7 +182,7 @@ const server = await createLiveWireServer({
 });
 ```
 
-A refused `join` rejects, and a refused `emit` arrives in `client.onError` as `emit_forbidden`.
+To take away access that someone already has, call `server.removeMembers`. A refused `join` rejects, and a refused `emit` arrives in `client.onError` as `emit_forbidden`.
 A slow check holds up only its own connection, and that connection's events keep their order.
 See [who sees what order](./docs/design/0001-architecture.md#ordering-guarantees).
 

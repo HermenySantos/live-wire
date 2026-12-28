@@ -81,23 +81,23 @@ Server to client:
 Every refusal reaches the application as a typed code, never as a string to parse. `message`
 is for logs, and is kept short however bad the input was.
 
-| code                  | cause                                        | connection |
-| --------------------- | -------------------------------------------- | ---------- |
-| `invalid_json`        | the frame is not JSON                        | stays open |
-| `unsupported_version` | `v` is not a version the server speaks       | stays open |
-| `invalid_envelope`    | a field is missing or invalid, or binary     | stays open |
-| `unknown_event`       | an emit with a type the server does not have | stays open |
-| `invalid_payload`     | `data` fails the event's schema or depth     | stays open |
-| `not_in_room`         | an emit to a room that was not joined        | stays open |
-| `too_many_rooms`      | a join over the limit per connection         | stays open |
-| `join_forbidden`      | `onJoin` refused, see Authorization          | stays open |
-| `emit_forbidden`      | `onEmit` refused, see Authorization          | stays open |
-| `rate_limited`        | an emit over the limit per second            | stays open |
-| `queue_full`          | a moderated emit, and the queue is full      | stays open |
-| `moderate_forbidden`  | a decision from someone who is no moderator  | stays open |
-| `not_pending`         | a decision on an event not in the queue      | stays open |
-| `replay_unavailable`  | see Ordering and replay                      | stays open |
-| `unavailable`         | the adapter's shared state is out of reach   | stays open |
+| code                  | cause                                                          | connection |
+| --------------------- | -------------------------------------------------------------- | ---------- |
+| `invalid_json`        | the frame is not JSON                                          | stays open |
+| `unsupported_version` | `v` is not a version the server speaks                         | stays open |
+| `invalid_envelope`    | a field is missing or invalid, or binary                       | stays open |
+| `unknown_event`       | an emit with a type the server does not have                   | stays open |
+| `invalid_payload`     | `data` fails the event's schema or depth                       | stays open |
+| `not_in_room`         | an emit to a room that was not joined                          | stays open |
+| `too_many_rooms`      | a join over the limit per connection                           | stays open |
+| `join_forbidden`      | `onJoin` refused, or the member was removed, see Authorization | stays open |
+| `emit_forbidden`      | `onEmit` refused, see Authorization                            | stays open |
+| `rate_limited`        | an emit over the limit per second                              | stays open |
+| `queue_full`          | a moderated emit, and the queue is full                        | stays open |
+| `moderate_forbidden`  | a decision from someone who is no moderator                    | stays open |
+| `not_pending`         | a decision on an event not in the queue                        | stays open |
+| `replay_unavailable`  | see Ordering and replay                                        | stays open |
+| `unavailable`         | the adapter's shared state is out of reach                     | stays open |
 
 - `roomId` is set when the envelope was valid, so an application can tell which room an error
   is about. Emits have no id, so an error does not say which emit it answers.
@@ -131,8 +131,18 @@ is for logs, and is kept short however bad the input was.
 - A temporary failure in a hook is therefore a refusal too, and the client does not retry it.
   A hook that depends on a service that can blink should retry inside the hook.
 - `onJoin` also runs on the rejoins that a client sends after a drop or a gap, so access that
-  was taken away ends at the next rejoin. A member that is refused leaves the room. Nothing
-  removes a member between joins yet.
+  was taken away ends at the next rejoin. A member that is refused leaves the room.
+- `server.removeMembers` ends access between joins. The application picks the members by the request
+  that opened their connection, which is how it knows them everywhere else.
+  - It answers `join_forbidden`, as a refused rejoin does. A new code would say more, but a 0.1 client
+    could not read it and would believe that it is still in the room. This one makes every client
+    drop the room and stay away.
+  - It does not keep anyone out: `onJoin` does. So the application changes what `onJoin` answers first.
+    A join that is being decided at that moment is ended too, because its hook may have looked before
+    the change. An emit whose hook is still running is refused.
+  - What the member sent before stays in the room and in the moderation queue.
+  - It works on one server. The choice is a function over requests, and neither can travel, so with
+    several servers the application tells each of them in its own way.
 - The two refusals have separate codes, because a refused join ends the client's membership
   and a refused emit does not. The client drops a room it is refused, and does not ask for it
   again when it reconnects.
