@@ -1,4 +1,4 @@
-import { eventTypeSchema } from "@live-wire/core";
+import { eventTypeSchema, moderationDecisionSchema } from "@live-wire/core";
 import type { AcceptedEvent } from "@live-wire/server";
 import { z } from "zod";
 
@@ -37,15 +37,22 @@ const fields = { epoch: z.string(), rev: number };
 const changeSchema = z.discriminatedUnion("kind", [
   z.object({ ...fields, kind: z.literal("event"), name: number, event: storedEventSchema }),
   z.object({ ...fields, kind: z.literal("pending"), name: z.string(), event: storedEventSchema }),
-  z.object({ ...fields, kind: z.literal("resolved"), name: z.string() }),
+  z.object({
+    ...fields,
+    kind: z.literal("resolved"),
+    name: z.string(),
+    // Servers with live-wire 0.1 leave it out.
+    decision: moderationDecisionSchema.optional(),
+  }),
 ]);
 
 /** One change to a room, as published. `name` is the seq of an event, and else a queue id. */
 export type Change = z.infer<typeof changeSchema>;
 
 export function parseChange(message: string): Change {
-  const [, epoch, rev, kind, name, event] = /^(\S+) (\d+) (\S+) (\S+) (.*)$/s.exec(message) ?? [];
-  return changeSchema.parse({ epoch, rev, kind, name, event });
+  const [, epoch, rev, kind, name, body] = /^(\S+) (\d+) (\S+) (\S+) (.*)$/s.exec(message) ?? [];
+  const decision = body || undefined;
+  return changeSchema.parse({ epoch, rev, kind, name, event: body, decision });
 }
 
 export interface QueuedEvent {

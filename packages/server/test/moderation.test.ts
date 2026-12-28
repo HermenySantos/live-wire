@@ -38,6 +38,8 @@ describe("moderation", () => {
     clients.push(client);
     const errors: string[] = [];
     client.onError(({ code }) => errors.push(code));
+    const decisions: string[] = [];
+    client.onDecision(({ emitId, decision }) => decisions.push(`${emitId}:${decision}`));
     const heard: string[] = [];
     client.on("question", ({ text }, { seq }) => heard.push(`${seq}:${text}`));
     client.on("cheer", ({ text }, { seq }) => heard.push(`${seq}:${text}`));
@@ -48,7 +50,7 @@ describe("moderation", () => {
     const waiting = () => queue.map(({ data }) => data.text);
     /** The id of the event with this text. */
     const find = (text: string) => queue.find(({ data }) => data.text === text)?.id ?? "missing";
-    return { client, errors, heard, waiting, find };
+    return { client, errors, decisions, heard, waiting, find };
   }
 
   async function join(user: string, roomId = "r") {
@@ -278,6 +280,81 @@ describe("moderation", () => {
     mod.client.approve("r", mod.find("why?"));
     await expect.poll(() => ann.heard).toEqual(["1:why?"]);
     await expect.poll(() => failures).toEqual([down, down]);
+  });
+
+  it("tells the sender, and only the sender, what was decided about which emit", async () => {
+    await start();
+    const [ann, bob, mod] = [await join("ann"), await join("bob"), await join("mod")];
+    const ids = ["a", "b"].map((text) => ann.client.emit("r", "question", { text }));
+    const own = mod.client.emit("r", "question", { text: "mine" });
+    await expect.poll(mod.waiting).toEqual(["a", "b", "mine"]);
+    mod.client.reject("r", mod.find("a"));
+    mod.client.approve("r", mod.find("b"));
+    mod.client.approve("r", mod.find("mine"));
+    await expect.poll(() => ann.decisions).toEqual([`${ids[0]}:rejected`, `${ids[1]}:approved`]);
+    await expect.poll(() => mod.decisions).toEqual([`${own}:approved`]);
+    expect(bob.decisions).toEqual([]);
+  });
+
+  it("does not tell a sender who has left the room or reconnected since", async () => {
+    await start();
+    const [ann, bob, mod] = [await join("ann"), await join("bob"), await join("mod")];
+    ann.client.emit("r", "question", { text: "a" });
+    bob.client.emit("r", "question", { text: "b" });
+    await expect.poll(() => mod.waiting().length).toBe(2);
+    ann.client.leave("r");
+    await ann.client.join("r");
+    // The server drops a connection that sends too large a frame, and the client comes back.
+    bob.client.emit("r", "cheer", { text: "x".repeat(64 * 1024) });
+    await expect.poll(() => bob.errors).toEqual(["frame_too_large"]);
+    await expect.poll(() => bob.client.status.state).toBe("open");
+    for (const text of ["a", "b"]) mod.client.approve("r", mod.find(text));
+    await expect.poll(() => bob.heard.length).toBe(2);
+    await expect.poll(() => ann.heard.length).toBe(2);
+    expect([...ann.decisions, ...bob.decisions]).toEqual([]);
+  });
+
+  it("sends nothing new to a client that gives its emits no id, such as a 0.1 client", async () => {
+    await start();
+    const mod = await join("mod");
+    const socket = new WebSocket(`ws://127.0.0.1:${server.port}/?user=old`);
+    const frames: unknown[] = [];
+    socket.on("message", (data) => frames.push(JSON.parse(data.toString())));
+    await new Promise((resolve) => socket.once("open", resolve));
+    const send = (message: object) =>
+      socket.send(JSON.stringify({ v: 1, roomId: "r", ...message }));
+    send({ kind: "join" });
+    send({ kind: "emit", type: "question", data: { text: "a" } });
+    await expect.poll(mod.waiting).toEqual(["a"]);
+    mod.client.reject("r", mod.find("a"));
+    await expect.poll(mod.waiting).toEqual([]);
+    send({ kind: "emit", type: "question", data: {} });
+    await expect.poll(() => frames.length).toBe(2);
+    expect(frames).toMatchObject([{ kind: "joined" }, { code: "invalid_payload" }]);
+    expect(frames[1]).not.toHaveProperty("emitId");
+    socket.terminate();
+  });
+
+  it("names the emit in every refusal", async () => {
+    await start({
+      maxPendingPerRoom: 1,
+      maxEmitsPerMinute: { question: 2 },
+      onEmit: ({ type }) => type === "question",
+    });
+    const ann = await join("ann");
+    const refusals: string[] = [];
+    ann.client.onError(({ code, emitId }) => refusals.push(`${emitId}:${code}`));
+    const ids = ["a", "b", "c"].map((text) => ann.client.emit("r", "question", { text }));
+    const cheer = ann.client.emit("r", "cheer", { text: "go" });
+    const outside = ann.client.emit("elsewhere", "cheer", { text: "go" });
+    await expect
+      .poll(() => refusals)
+      .toEqual([
+        `${ids[1]}:queue_full`,
+        `${ids[2]}:rate_limited`,
+        `${cheer}:emit_forbidden`,
+        `${outside}:not_in_room`,
+      ]);
   });
 
   it("lets the server broadcast a moderated event directly", async () => {

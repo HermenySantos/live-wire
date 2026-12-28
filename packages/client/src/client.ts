@@ -11,6 +11,7 @@ import {
   type EventName,
   type EventRegistry,
   encode,
+  type ModerationDecision,
   type PendingEnvelope,
   PROTOCOL_VERSION,
   type RawClientMessage,
@@ -67,6 +68,19 @@ export interface LiveWireError {
   readonly reason?: DecodeError["code"];
   readonly message: string;
   readonly roomId?: string;
+  /**
+   * Which emit was refused, as `emit` returned it. Not set for other errors, for
+   * `frame_too_large`, or by a server older than 0.2.
+   */
+  readonly emitId?: string;
+}
+
+/** What a moderator decided about an event that this client sent. */
+export interface EmitDecision {
+  readonly roomId: string;
+  /** What `emit` returned. */
+  readonly emitId: string;
+  readonly decision: ModerationDecision;
 }
 
 export interface JoinOptions {
@@ -135,11 +149,21 @@ export interface LiveWireClient<E extends EventMap> {
    * Validate locally, then send. Throws a TypeError on an invalid room id or payload, and an Error
    * while the connection is not open: emits are never queued, so the app decides whether a
    * late one still makes sense.
+   *
+   * Returns an id for this emit, which `onDecision` and `onError` name in their answers.
    */
-  emit<K extends EventName<E>>(roomId: string, type: K, data: EventInput<E, K>): void;
+  emit<K extends EventName<E>>(roomId: string, type: K, data: EventInput<E, K>): string;
   /** Subscribe to one event type. Returns an unsubscribe function. */
   on<K extends EventName<E>>(type: K, handler: EventHandler<E, K>): () => void;
   onError(handler: (error: LiveWireError) => void): () => void;
+  /**
+   * Called when a moderator approves or rejects an event that this client sent. An approved event
+   * also arrives through `on`, just before this. Returns an unsubscribe function.
+   *
+   * There is no answer if this client left the room or lost its connection while the event waited,
+   * so do not let anything depend on one.
+   */
+  onDecision(handler: (decision: EmitDecision) => void): () => void;
   /**
    * Called when a rejoin cannot be replayed (`replay_unavailable`). The app should reload
    * the room's state from a snapshot at least as fresh as `seq`. Events after `seq` keep
@@ -168,7 +192,7 @@ export interface LiveWireClient<E extends EventMap> {
    * faster, `onError` gets `not_pending`. Throws while the connection is not open, like `emit`.
    */
   approve(roomId: string, id: string): void;
-  /** Drop a pending event. Its sender is not told. Otherwise the same as `approve`. */
+  /** Drop a pending event. Its sender is told, see `onDecision`. Otherwise the same as `approve`. */
   reject(roomId: string, id: string): void;
   /** Highest seq seen for a room, or 0. Used for gap detection and replay. */
   lastSeq(roomId: string): number;
@@ -224,6 +248,7 @@ export function createLiveWireClient<E extends EventMap>(
   const handlers = new Map<string, Set<(data: unknown, meta: EventMeta) => void>>();
   const errorHandlers = new Set<(error: LiveWireError) => void>();
   const resyncHandlers = new Set<(resync: ResyncNeeded) => void>();
+  const decisionHandlers = new Set<(decision: EmitDecision) => void>();
   const statusHandlers = new Set<(status: ConnectionStatus) => void>();
   const pendingJoins = new Map<string, JoinWaiter[]>();
   /** Rooms the app has joined and not left. Rejoined every time the connection opens. */
@@ -240,6 +265,9 @@ export function createLiveWireClient<E extends EventMap>(
   const pendingHandlers = new Set<(queue: PendingQueue<E>) => void>();
   /** Rooms with a gap-triggered rejoin in flight, so a burst of gaps sends one request. */
   const replaying = new Set<string>();
+
+  /** Counts on across reconnects, so an id never names two emits of this client. */
+  let emits = 0;
 
   /** Why the client is, or would be, closed. Joins and `ready` reject with it. */
   let closeReason = `live-wire client closed (${url})`;
@@ -476,6 +504,11 @@ export function createLiveWireClient<E extends EventMap>(
       case "resolved":
         removePending(message.roomId, message.id);
         return;
+      case "decided": {
+        const { roomId, emitId, decision } = message;
+        for (const handler of decisionHandlers) handler({ roomId, emitId, decision });
+        return;
+      }
       case "left":
         handleLeft(message.roomId);
         return;
@@ -499,6 +532,7 @@ export function createLiveWireClient<E extends EventMap>(
           code: message.code,
           message: message.message,
           ...(message.roomId ? { roomId: message.roomId } : {}),
+          ...(message.emitId ? { emitId: message.emitId } : {}),
         });
         return;
       }
@@ -566,7 +600,10 @@ export function createLiveWireClient<E extends EventMap>(
       const payload = events.parse(type, data);
       if (!payload.ok) throw new TypeError(`Invalid payload for "${type}": ${payload.message}`);
       // Send what the caller passed; the server re-validates and applies transforms once.
-      sendRaw({ v: PROTOCOL_VERSION, kind: "emit", roomId, type, data });
+      emits += 1;
+      const emitId = String(emits);
+      sendRaw({ v: PROTOCOL_VERSION, kind: "emit", roomId, type, data, emitId });
+      return emitId;
     },
     on(type, handler) {
       let set = handlers.get(type);
@@ -584,6 +621,12 @@ export function createLiveWireClient<E extends EventMap>(
       errorHandlers.add(handler);
       return () => {
         errorHandlers.delete(handler);
+      };
+    },
+    onDecision(handler) {
+      decisionHandlers.add(handler);
+      return () => {
+        decisionHandlers.delete(handler);
       };
     },
     onResync(handler) {

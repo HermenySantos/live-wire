@@ -217,7 +217,14 @@ client.onPending(({ roomId, items }) => {
 ```
 
 Everyone else gets approved questions through `client.on("question", ...)`, in the order they
-were approved.
+were approved. Whoever asked one is told what became of it:
+
+```ts
+const emitId = client.emit("qa:main", "question", { text });
+client.onDecision((answer) => {
+  if (answer.emitId === emitId && answer.decision === "rejected") showNotPicked();
+});
+```
 
 ### Several servers
 

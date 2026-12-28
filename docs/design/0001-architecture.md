@@ -44,22 +44,23 @@ Client to server:
 | ---------- | ------------------------------------------------------- |
 | `join`     | `v`, `roomId`, `sinceSeq?`, `epoch?`                    |
 | `leave`    | `v`, `roomId`                                           |
-| `emit`     | `v`, `roomId`, `type`, `data`                           |
+| `emit`     | `v`, `roomId`, `type`, `data`, `emitId?`                |
 | `moderate` | `v`, `roomId`, `id`, `decision` (`approve` or `reject`) |
 | `ping`     | `v`                                                     |
 
 Server to client:
 
-| kind       | fields                                                                     |
-| ---------- | -------------------------------------------------------------------------- |
-| `event`    | `v`, `roomId`, `seq`, `ts`, `type`, `data`                                 |
-| `joined`   | `v`, `roomId`, `seq` (last seq issued in the room), `epoch?`, `moderator?` |
-| `left`     | `v`, `roomId`                                                              |
-| `skipped`  | `v`, `roomId`, `fromSeq`, `toSeq` (both included)                          |
-| `pending`  | `v`, `roomId`, `id`, `ts`, `type`, `data`, to moderators only              |
-| `resolved` | `v`, `roomId`, `id`, to moderators only                                    |
-| `pong`     | `v`, the answer to `ping`                                                  |
-| `error`    | `v`, `code`, `message`, `roomId?`                                          |
+| kind       | fields                                                                             |
+| ---------- | ---------------------------------------------------------------------------------- |
+| `event`    | `v`, `roomId`, `seq`, `ts`, `type`, `data`                                         |
+| `joined`   | `v`, `roomId`, `seq` (last seq issued in the room), `epoch?`, `moderator?`         |
+| `left`     | `v`, `roomId`                                                                      |
+| `skipped`  | `v`, `roomId`, `fromSeq`, `toSeq` (both included)                                  |
+| `pending`  | `v`, `roomId`, `id`, `ts`, `type`, `data`, to moderators only                      |
+| `resolved` | `v`, `roomId`, `id`, to moderators only                                            |
+| `decided`  | `v`, `roomId`, `emitId`, `decision` (`approved` or `rejected`), to the sender only |
+| `pong`     | `v`, the answer to `ping`                                                          |
+| `error`    | `v`, `code`, `message`, `roomId?`, `emitId?`                                       |
 
 - `v` is the protocol version. A breaking change bumps it. See "Version negotiation".
 - `roomId` is 1 to 128 characters from `[A-Za-z0-9_.:-]`. See "Limits".
@@ -69,6 +70,9 @@ Server to client:
   when it creates the room, so a `seq` means something only together with its epoch. Clients
   store it and compare it, and never read anything into it. The server always sends it. It is
   optional in the schema because it was added without bumping `v`: an older peer ignores it.
+- `emitId` names one emit, so that its sender knows what an answer is about. The client picks it, and
+  the server only repeats it to that client. It is optional because it was added without bumping `v`. An
+  older server ignores it, and an older client sends none and so never gets a `decided` it cannot read.
 - `ts` is server time in epoch milliseconds at sequencing. It is informational and never used
   for ordering.
 - Payloads (`data`) are validated against the event's schema on the server, and again on the
@@ -100,7 +104,7 @@ is for logs, and is kept short however bad the input was.
 | `unavailable`         | the adapter's shared state is out of reach                     | stays open |
 
 - `roomId` is set when the envelope was valid, so an application can tell which room an error
-  is about. Emits have no id, so an error does not say which emit it answers.
+  is about. `emitId` is set when the error answers an emit that had one.
 - `unavailable` answers an emit or a decision. It says "this may not have happened", because the
   connection can break after the change was made. A join that fails in the same way gets no error
   frame. The server closes the connection with the standard code 1013 (try again later), and the
@@ -424,9 +428,18 @@ so ordering reflects the approval order, which is what audiences actually see.
   emits wait, a moderator's too. `server.broadcast` is trusted and skips the queue.
 - The first decision wins. The event leaves the queue as it is decided, so a second moderator
   gets `not_pending`, and an event cannot be approved twice.
-- The sender hears nothing about the queue or a rejection. An application knows from
-  `events.moderated(type)` that an event will wait, and can say so. Telling the sender which
-  event was rejected needs an id on emits, which do not have one.
+- The sender is told the decision with `decided`, which names the emit by its `emitId`. It says nothing
+  about who decided, or why. It is not told that the event waits: an application knows that from
+  `events.moderated(type)`.
+  - An approval is told too, right after the event itself. The sender sees its event arrive either way,
+    but could not know which of two equal ones it was.
+  - The server that holds the sender's connection sends it, wherever the decision was made. It
+    remembers `emitId` only for that connection and only while it is in the room.
+  - So it is best effort. A sender that reconnected while its event waited does not hear of it. Keeping
+    the answer for them would need a name for the person that outlives a connection, and somewhere to
+    keep it. With Redis there is also no answer if this server had lost its connection at that moment,
+    because Redis keeps no record of decisions. An application where each answer counts can store them in
+    `onModeration`.
 - The queue holds at most 1,000 events per room. When it is full, new events are refused with
   `queue_full` and nothing older is thrown away: the sender can be told, and a moderator never
   loses an event while reading it. The cost is that a flood can fill the queue and lock others

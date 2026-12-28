@@ -106,6 +106,7 @@ those per address in your proxy.
   to let a client see and decide it. Without `onJoin`, a server with moderated events throws at
   startup.
 - `onEmit` runs first, so moderators only see what it allows. `server.broadcast` skips the queue.
+- The sender hears what was decided, through `client.onDecision`, if it is still connected.
 - `onModeration(record)` is called with `action` `"submitted"`, `"approved"` or `"rejected"`,
   the event, `submittedBy` and `decidedBy` (requests, as in `userOf` above). Store it yourself.
 - The queue is in memory, unless you use an adapter. It is lost on a restart, and when a room stays empty past

@@ -106,7 +106,7 @@ describe.skipIf(skipNats)("rooms on several servers", () => {
     });
     await expect
       .poll(() => heard, { timeout: 9000 })
-      .toEqual(["pending", '1:chat:"x"', "resolved x"]);
+      .toEqual(["pending", '1:chat:"x"', "approved x"]);
     expect(view.replay.timeOf(1)).toBe(9);
     await Promise.all([a.close(), b.close()]);
   });

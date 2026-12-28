@@ -45,12 +45,22 @@ Node 20 has no `WebSocket`. Pass one there: `createLiveWireClient({ url, events,
   change. `client.approve(roomId, id)` and `client.reject(roomId, id)` decide an event.
 - `client.pending(roomId)` is that queue at any moment, or undefined if this client is no moderator.
 - `client.isModerator(roomId)` says whether the server gave this client the role.
-- The sender is not told that an event waits or was rejected. Use `events.moderated(type)` to
-  show "waiting for approval" after an emit.
+- `client.onDecision(({ roomId, emitId, decision }) => ...)` tells the sender that its event was
+  `"approved"` or `"rejected"`. `emitId` is what `emit` returned:
+
+  ```ts
+  const emitId = client.emit("qa", "question", { text });
+  showAsWaiting(emitId, text);
+  client.onDecision(({ emitId, decision }) => showDecision(emitId, decision));
+  ```
+
+  There is no answer if this client left the room or reconnected while the event waited, or if the
+  server is older than 0.2. Let "waiting for approval" fade out by itself.
 
 ## Errors
 
-`client.onError` gets `{ code, message, roomId? }`. Switch on `code`; `message` is for logs.
+`client.onError` gets `{ code, message, roomId?, emitId? }`. Switch on `code`; `message` is for logs.
+`emitId` says which emit was refused, as `emit` returned it.
 
 - From the server: `not_in_room`, `too_many_rooms`, `join_forbidden`, `emit_forbidden`,
   `rate_limited`, `queue_full`, `moderate_forbidden`, `not_pending`, `unknown_event`, `invalid_payload` and the

@@ -8,10 +8,12 @@ import {
   type DecodeError,
   decodeClientMessage,
   type EmitMessage,
+  type ErrorCode,
   type EventData,
   type EventMap,
   type EventName,
   type EventRegistry,
+  type ModerationDecision,
   NO_COMMON_VERSION,
   PROTOCOL_VERSION,
   type RawClientMessage,
@@ -275,6 +277,11 @@ interface Connection {
   readonly request: IncomingMessage;
   /** The join that is being decided. There is one at most, because frames wait for each other. */
   joining: JoinInProgress | undefined;
+  /**
+   * By room, this connection's events that wait for a moderator: from the id in the queue to the
+   * id that the client gave its emit. Forgotten when it leaves the room.
+   */
+  readonly awaiting: Map<string, Map<string, string>>;
 }
 
 interface JoinInProgress {
@@ -371,8 +378,10 @@ export async function createLiveWireServer<E extends EventMap>(
     onPending() {
       for (const moderator of moderators) moderator.outbox.continueFeeds();
     },
-    onResolved(item) {
+    onResolved(item, decision) {
       for (const moderator of moderators) moderator.outbox.resolve(roomId, item);
+      const sender = item.submittedBy && connectionOf.get(item.submittedBy);
+      if (sender) tellSender(sender, roomId, item.id, decision);
     },
     onReset() {
       const room = rooms.get(roomId);
@@ -384,6 +393,8 @@ export async function createLiveWireServer<E extends EventMap>(
     },
   }));
   const connections = new Set<Connection>();
+  /** Finds the sender of an event in the moderation queue, while it is connected here. */
+  const connectionOf = new WeakMap<IncomingMessage, Connection>();
   const counters: DeliveryCounters = { dropped: 0, coalesced: 0, slowDisconnects: 0 };
   let deadDisconnects = 0;
   let throttled = 0;
@@ -422,7 +433,21 @@ export async function createLiveWireServer<E extends EventMap>(
     if (moderates) outbox.followQueue(view.id, view.queue);
   }
 
+  /** The moderator's decision ends the wait of whoever sent the event. */
+  function tellSender(
+    { awaiting, outbox }: Connection,
+    roomId: string,
+    id: string,
+    decision: ModerationDecision | undefined,
+  ): void {
+    const emitId = awaiting.get(roomId)?.get(id);
+    awaiting.get(roomId)?.delete(id);
+    if (emitId === undefined || decision === undefined) return;
+    outbox.send({ v: PROTOCOL_VERSION, kind: "decided", roomId, emitId, decision });
+  }
+
   function removeFromRoom(connection: Connection, roomId: string): void {
+    connection.awaiting.delete(roomId);
     rooms.leave(roomId, connection);
     connection.outbox.reset(roomId);
     connection.rooms.delete(roomId);
@@ -483,7 +508,14 @@ export async function createLiveWireServer<E extends EventMap>(
     }
 
     const outbox = new Outbox(socket, highWaterMarkBytes, counters);
-    const connection: Connection = { outbox, rooms: new Set(), request, joining: undefined };
+    const connection: Connection = {
+      outbox,
+      rooms: new Set(),
+      request,
+      joining: undefined,
+      awaiting: new Map(),
+    };
+    connectionOf.set(request, connection);
     connections.add(connection);
     // A client that reconnects asks for all of its rooms at once, which must not take longer.
     const joinBurst = Math.max(maxJoinsPerSecond, maxRoomsPerConnection);
@@ -492,7 +524,7 @@ export async function createLiveWireServer<E extends EventMap>(
     const send = (message: RawServerMessage) => outbox.send(message);
 
     /** Answer a frame that failed because the adapter could not reach its shared state. */
-    function adapterFailed(error: unknown, roomId: string): void {
+    function adapterFailed(error: unknown, roomId: string, emitId?: string): void {
       if (closing) return;
       onAdapterError(error);
       send({
@@ -501,6 +533,7 @@ export async function createLiveWireServer<E extends EventMap>(
         code: "unavailable",
         message: "The server cannot reach its shared state, so this may not have happened",
         roomId,
+        ...(emitId === undefined ? {} : { emitId }),
       });
     }
 
@@ -581,28 +614,52 @@ export async function createLiveWireServer<E extends EventMap>(
     }
 
     /** Waits until the event has its seq, so this connection's next emit comes after it. */
-    async function acceptEmit({ roomId, type, data }: EmitMessage<E>): Promise<void> {
+    async function acceptEmit(emit: EmitMessage<E>): Promise<void> {
+      const { roomId, type, data, emitId } = emit;
       const event = { type, data, ts: now() };
       try {
-        if (events.moderated(type)) await submit(roomId, { ...event, id: randomUUID() });
+        if (events.moderated(type)) await submit(emit, { ...event, id: randomUUID() });
         else await adapter.append(roomId, event);
       } catch (error) {
-        adapterFailed(error, roomId);
+        adapterFailed(error, roomId, emitId);
       }
     }
 
-    async function submit(roomId: string, event: Omit<Submission, "submittedBy">): Promise<void> {
+    async function submit(
+      emit: EmitMessage<E>,
+      event: Omit<Submission, "submittedBy">,
+    ): Promise<void> {
+      const { roomId, emitId } = emit;
       const submission = { ...event, submittedBy: request };
-      if ((await adapter.submit(roomId, submission)) === "queued") {
-        report(roomId, submission, submission.ts, { action: "submitted" });
-        return;
+      // Before it is in the queue, because a moderator may be faster than the adapter's answer.
+      if (emitId !== undefined) awaitDecision(roomId, event.id, emitId);
+      let isQueued = false;
+      try {
+        isQueued = (await adapter.submit(roomId, submission)) === "queued";
+      } finally {
+        if (!isQueued) connection.awaiting.get(roomId)?.delete(event.id);
       }
+      if (isQueued) report(roomId, submission, submission.ts, { action: "submitted" });
+      else refuseEmit(emit, "queue_full", "Too many events wait for a moderator in this room");
+    }
+
+    function awaitDecision(roomId: string, id: string, emitId: string): void {
+      const inRoom = connection.awaiting.get(roomId) ?? new Map<string, string>();
+      connection.awaiting.set(roomId, inRoom.set(id, emitId));
+    }
+
+    function refuseEmit(
+      { roomId, emitId }: EmitMessage<E>,
+      code: ErrorCode,
+      message: string,
+    ): void {
       send({
         v: PROTOCOL_VERSION,
         kind: "error",
-        code: "queue_full",
-        message: "Too many events are waiting for a moderator in this room",
+        code,
+        message,
         roomId,
+        ...(emitId === undefined ? {} : { emitId }),
       });
     }
 
@@ -646,7 +703,7 @@ export async function createLiveWireServer<E extends EventMap>(
       return sleep(waitMs, undefined, { ref: false }).then(action);
     }
 
-    function refuseFrame({ code, message, roomId }: DecodeError): void | Promise<void> {
+    function refuseFrame({ code, message, roomId, emitId }: DecodeError): void | Promise<void> {
       return paced(invalidLimit, () =>
         send({
           v: PROTOCOL_VERSION,
@@ -654,13 +711,13 @@ export async function createLiveWireServer<E extends EventMap>(
           code,
           message,
           ...(roomId === undefined ? {} : { roomId }),
+          ...(emitId === undefined ? {} : { emitId }),
         }),
       );
     }
 
-    function refuseOutsider(roomId: string): void {
-      const message = "Join a room before emitting to it";
-      send({ v: PROTOCOL_VERSION, kind: "error", code: "not_in_room", message, roomId });
+    function refuseOutsider(emit: EmitMessage<E>): void {
+      refuseEmit(emit, "not_in_room", "Join a room before emitting to it");
     }
 
     function handleJoin(message: JoinMessage): void | Promise<void> {
@@ -719,16 +776,9 @@ export async function createLiveWireServer<E extends EventMap>(
               overLimit === "second"
                 ? `${maxEmitsPerSecond} events per second`
                 : `${perMinute.get(message.type)} "${message.type}" events per minute`;
-            send({
-              v: PROTOCOL_VERSION,
-              kind: "error",
-              code: "rate_limited",
-              message: `You may emit at most ${most}`,
-              roomId: message.roomId,
-            });
-            return;
+            return refuseEmit(message, "rate_limited", `You may emit at most ${most}`);
           }
-          if (!connection.rooms.has(message.roomId)) return refuseOutsider(message.roomId);
+          if (!connection.rooms.has(message.roomId)) return refuseOutsider(message);
           if (!onEmit) return acceptEmit(message);
           const { roomId, type, data } = message;
           // The decoder has matched `data` to `type`, which TypeScript cannot follow for a
@@ -736,15 +786,9 @@ export async function createLiveWireServer<E extends EventMap>(
           const attempt = { request, roomId, type, data } as EmitAttempt<E>;
           return ask(onEmit, attempt, onHookError).then((verdict) => {
             // `removeMembers` may have been faster than the hook.
-            if (!connection.rooms.has(roomId)) return refuseOutsider(roomId);
+            if (!connection.rooms.has(roomId)) return refuseOutsider(message);
             if (verdict === true) return acceptEmit(message);
-            send({
-              v: PROTOCOL_VERSION,
-              kind: "error",
-              code: "emit_forbidden",
-              message: `Not allowed to emit "${type}" in this room`,
-              roomId,
-            });
+            refuseEmit(message, "emit_forbidden", `Not allowed to emit "${type}" in this room`);
           });
         }
         case "moderate":

@@ -1,5 +1,6 @@
 export {
   createLiveWireClient,
+  type EmitDecision,
   type EventHandler,
   type EventMeta,
   type JoinOptions,
