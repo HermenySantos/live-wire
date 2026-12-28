@@ -182,7 +182,7 @@ const server = await createLiveWireServer({
 });
 ```
 
-A refused `join` rejects, and a refused `emit` arrives in `client.onError` as `emit_forbidden`.
+To take away access that someone already has, call `server.removeMembers`. A refused `join` rejects, and a refused `emit` arrives in `client.onError` as `emit_forbidden`.
 A slow check holds up only its own connection, and that connection's events keep their order.
 See [who sees what order](./docs/design/0001-architecture.md#ordering-guarantees).
 
@@ -217,7 +217,14 @@ client.onPending(({ roomId, items }) => {
 ```
 
 Everyone else gets approved questions through `client.on("question", ...)`, in the order they
-were approved.
+were approved. Whoever asked one is told what became of it:
+
+```ts
+const emitId = client.emit("qa:main", "question", { text });
+client.onDecision((answer) => {
+  if (answer.emitId === emitId && answer.decision === "rejected") showNotPicked();
+});
+```
 
 ### Several servers
 
@@ -250,7 +257,7 @@ client.onError(({ code, roomId }) => {
 ```
 
 Client and server agree on a protocol version while connecting, with no extra round trip. The
-limits on frame size, emits per second, rooms per connection and room ids are listed in the
+limits on frame size, emits and joins per second, rooms per connection and room ids are listed in the
 [server README](./packages/server#limits).
 
 ## Packages

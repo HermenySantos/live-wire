@@ -44,22 +44,23 @@ Client to server:
 | ---------- | ------------------------------------------------------- |
 | `join`     | `v`, `roomId`, `sinceSeq?`, `epoch?`                    |
 | `leave`    | `v`, `roomId`                                           |
-| `emit`     | `v`, `roomId`, `type`, `data`                           |
+| `emit`     | `v`, `roomId`, `type`, `data`, `emitId?`                |
 | `moderate` | `v`, `roomId`, `id`, `decision` (`approve` or `reject`) |
 | `ping`     | `v`                                                     |
 
 Server to client:
 
-| kind       | fields                                                                     |
-| ---------- | -------------------------------------------------------------------------- |
-| `event`    | `v`, `roomId`, `seq`, `ts`, `type`, `data`                                 |
-| `joined`   | `v`, `roomId`, `seq` (last seq issued in the room), `epoch?`, `moderator?` |
-| `left`     | `v`, `roomId`                                                              |
-| `skipped`  | `v`, `roomId`, `fromSeq`, `toSeq` (both included)                          |
-| `pending`  | `v`, `roomId`, `id`, `ts`, `type`, `data`, to moderators only              |
-| `resolved` | `v`, `roomId`, `id`, to moderators only                                    |
-| `pong`     | `v`, the answer to `ping`                                                  |
-| `error`    | `v`, `code`, `message`, `roomId?`                                          |
+| kind       | fields                                                                             |
+| ---------- | ---------------------------------------------------------------------------------- |
+| `event`    | `v`, `roomId`, `seq`, `ts`, `type`, `data`                                         |
+| `joined`   | `v`, `roomId`, `seq` (last seq issued in the room), `epoch?`, `moderator?`         |
+| `left`     | `v`, `roomId`                                                                      |
+| `skipped`  | `v`, `roomId`, `fromSeq`, `toSeq` (both included)                                  |
+| `pending`  | `v`, `roomId`, `id`, `ts`, `type`, `data`, to moderators only                      |
+| `resolved` | `v`, `roomId`, `id`, to moderators only                                            |
+| `decided`  | `v`, `roomId`, `emitId`, `decision` (`approved` or `rejected`), to the sender only |
+| `pong`     | `v`, the answer to `ping`                                                          |
+| `error`    | `v`, `code`, `message`, `roomId?`, `emitId?`                                       |
 
 - `v` is the protocol version. A breaking change bumps it. See "Version negotiation".
 - `roomId` is 1 to 128 characters from `[A-Za-z0-9_.:-]`. See "Limits".
@@ -69,6 +70,9 @@ Server to client:
   when it creates the room, so a `seq` means something only together with its epoch. Clients
   store it and compare it, and never read anything into it. The server always sends it. It is
   optional in the schema because it was added without bumping `v`: an older peer ignores it.
+- `emitId` names one emit, so that its sender knows what an answer is about. The client picks it, and
+  the server only repeats it to that client. It is optional because it was added without bumping `v`. An
+  older server ignores it, and an older client sends none and so never gets a `decided` it cannot read.
 - `ts` is server time in epoch milliseconds at sequencing. It is informational and never used
   for ordering.
 - Payloads (`data`) are validated against the event's schema on the server, and again on the
@@ -81,26 +85,26 @@ Server to client:
 Every refusal reaches the application as a typed code, never as a string to parse. `message`
 is for logs, and is kept short however bad the input was.
 
-| code                  | cause                                        | connection |
-| --------------------- | -------------------------------------------- | ---------- |
-| `invalid_json`        | the frame is not JSON                        | stays open |
-| `unsupported_version` | `v` is not a version the server speaks       | stays open |
-| `invalid_envelope`    | a field is missing or invalid, or binary     | stays open |
-| `unknown_event`       | an emit with a type the server does not have | stays open |
-| `invalid_payload`     | `data` fails the event's schema or depth     | stays open |
-| `not_in_room`         | an emit to a room that was not joined        | stays open |
-| `too_many_rooms`      | a join over the limit per connection         | stays open |
-| `join_forbidden`      | `onJoin` refused, see Authorization          | stays open |
-| `emit_forbidden`      | `onEmit` refused, see Authorization          | stays open |
-| `rate_limited`        | an emit over the limit per second            | stays open |
-| `queue_full`          | a moderated emit, and the queue is full      | stays open |
-| `moderate_forbidden`  | a decision from someone who is no moderator  | stays open |
-| `not_pending`         | a decision on an event not in the queue      | stays open |
-| `replay_unavailable`  | see Ordering and replay                      | stays open |
-| `unavailable`         | the adapter's shared state is out of reach   | stays open |
+| code                  | cause                                                          | connection |
+| --------------------- | -------------------------------------------------------------- | ---------- |
+| `invalid_json`        | the frame is not JSON                                          | stays open |
+| `unsupported_version` | `v` is not a version the server speaks                         | stays open |
+| `invalid_envelope`    | a field is missing or invalid, or binary                       | stays open |
+| `unknown_event`       | an emit with a type the server does not have                   | stays open |
+| `invalid_payload`     | `data` fails the event's schema or depth                       | stays open |
+| `not_in_room`         | an emit to a room that was not joined                          | stays open |
+| `too_many_rooms`      | a join over the limit per connection                           | stays open |
+| `join_forbidden`      | `onJoin` refused, or the member was removed, see Authorization | stays open |
+| `emit_forbidden`      | `onEmit` refused, see Authorization                            | stays open |
+| `rate_limited`        | an emit over the limit per second                              | stays open |
+| `queue_full`          | a moderated emit, and the queue is full                        | stays open |
+| `moderate_forbidden`  | a decision from someone who is no moderator                    | stays open |
+| `not_pending`         | a decision on an event not in the queue                        | stays open |
+| `replay_unavailable`  | see Ordering and replay                                        | stays open |
+| `unavailable`         | the adapter's shared state is out of reach                     | stays open |
 
 - `roomId` is set when the envelope was valid, so an application can tell which room an error
-  is about. Emits have no id, so an error does not say which emit it answers.
+  is about. `emitId` is set when the error answers an emit that had one.
 - `unavailable` answers an emit or a decision. It says "this may not have happened", because the
   connection can break after the change was made. A join that fails in the same way gets no error
   frame. The server closes the connection with the standard code 1013 (try again later), and the
@@ -131,8 +135,18 @@ is for logs, and is kept short however bad the input was.
 - A temporary failure in a hook is therefore a refusal too, and the client does not retry it.
   A hook that depends on a service that can blink should retry inside the hook.
 - `onJoin` also runs on the rejoins that a client sends after a drop or a gap, so access that
-  was taken away ends at the next rejoin. A member that is refused leaves the room. Nothing
-  removes a member between joins yet.
+  was taken away ends at the next rejoin. A member that is refused leaves the room.
+- `server.removeMembers` ends access between joins. The application picks the members by the request
+  that opened their connection, which is how it knows them everywhere else.
+  - It answers `join_forbidden`, as a refused rejoin does. A new code would say more, but a 0.1 client
+    could not read it and would believe that it is still in the room. This one makes every client
+    drop the room and stay away.
+  - It does not keep anyone out: `onJoin` does. So the application changes what `onJoin` answers first.
+    A join that is being decided at that moment is ended too, because its hook may have looked before
+    the change. An emit whose hook is still running is refused.
+  - What the member sent before stays in the room and in the moderation queue.
+  - It works on one server. The choice is a function over requests, and neither can travel, so with
+    several servers the application tells each of them in its own way.
 - The two refusals have separate codes, because a refused join ends the client's membership
   and a refused emit does not. The client drops a room it is refused, and does not ask for it
   again when it reconnects.
@@ -141,18 +155,21 @@ is for logs, and is kept short however bad the input was.
 
 ### Limits
 
-| limit                      | value                               | over the limit              |
-| -------------------------- | ----------------------------------- | --------------------------- |
-| incoming frame             | 64 KiB (`maxPayloadBytes`)          | connection closed with 1009 |
-| rooms per connection       | 32 (`maxRoomsPerConnection`)        | `too_many_rooms`            |
-| emits per connection       | 20 per second (`maxEmitsPerSecond`) | `rate_limited`              |
-| bytes waiting for a client | 1 MiB (`highWaterMarkBytes`)        | see Back-pressure           |
-| events waiting per room    | 1,000 (`maxPendingPerRoom`)         | `queue_full`                |
-| room id                    | 1 to 128 of `[A-Za-z0-9_.:-]`       | `invalid_envelope`          |
-| event name                 | 1 to 64 characters                  | `defineEvents` throws       |
-| payload nesting            | 64 arrays and objects               | `invalid_payload`           |
+| limit                      | value                                       | over the limit              |
+| -------------------------- | ------------------------------------------- | --------------------------- |
+| incoming frame             | 64 KiB (`maxPayloadBytes`)                  | connection closed with 1009 |
+| rooms per connection       | 32 (`maxRoomsPerConnection`)                | `too_many_rooms`            |
+| emits per connection       | 20 per second (`maxEmitsPerSecond`)         | `rate_limited`              |
+| emits of one event         | none, set with `maxEmitsPerMinute`          | `rate_limited`              |
+| joins per connection       | 10 per second (`maxJoinsPerSecond`)         | the connection waits        |
+| invalid frames             | 10 per second (`maxInvalidFramesPerSecond`) | the connection waits        |
+| bytes waiting for a client | 1 MiB (`highWaterMarkBytes`)                | see Back-pressure           |
+| events waiting per room    | 1,000 (`maxPendingPerRoom`)                 | `queue_full`                |
+| room id                    | 1 to 128 of `[A-Za-z0-9_.:-]`               | `invalid_envelope`          |
+| event name                 | 1 to 64 characters                          | `defineEvents` throws       |
+| payload nesting            | 64 arrays and objects                       | `invalid_payload`           |
 
-- The first five are server options. The rest are part of the protocol, because both ends
+- The first eight are server options. The rest are part of the protocol, because both ends
   check them and must agree.
 - The frame limit counts UTF-8 bytes of the whole frame, envelope included. It is enforced by
   `ws` before the frame is held in memory. 64 KiB is far above a chat message or a vote, and
@@ -168,10 +185,34 @@ is for logs, and is kept short however bad the input was.
   - It is checked before `onEmit`, so a flood never reaches the application's own lookups. An emit
     that `onEmit` or the queue then refuses has used up its place, and so has one to a room the
     connection is not in.
-  - It protects rooms, hooks and moderators. It does not protect the server's CPU, which still
-    reads and validates every frame, and it does not count joins or invalid frames.
-  - It is per connection, and one person can open many. A limit per user or per address belongs
-    in `onEmit`, which gets the request, or in a proxy.
+  - It protects rooms, hooks and moderators. The server still reads and validates every frame.
+  - It is per connection, and one person can open many. `limitBy` names the person behind a request,
+    and all connections of one person then share the limits on emits. live-wire cannot know who that
+    is by itself: an address can stand for a whole office, and a user id is the application's.
+  - What a person has used is remembered for a minute after their last emit, so reconnecting does not
+    help. By then every bucket is full again, and forgetting them changes nothing.
+  - `limitBy` is not async. It runs for every emit, and before `onEmit`, to keep a flood away from
+    lookups. `onJoin` has run by then and can have stored the user. If `limitBy` fails, the emit counts
+    for its connection alone: without an answer there is still a limit.
+  - Each server counts for itself. A shared count would cost a round trip per emit. Someone with
+    connections to three servers can emit three times as much.
+- `maxEmitsPerMinute` sets a stricter limit per event type, with a bucket that holds one minute's
+  worth. It is per minute because the events that need it, such as questions to a moderator, come
+  a few at a time. An emit has to pass both limits. It has no default, because only the
+  application knows what is much.
+- Joins and invalid frames reach no other client, but a join costs an `onJoin` lookup and up to a
+  whole replay, and an invalid frame costs a decode and an answer. Both have a token bucket too.
+  - Over the limit the server waits, and reads nothing more from that connection until it goes on. An
+    emit is refused instead, because a late vote may be worse than none. A late join is still what
+    the client wants. A refusal would need a retry timer in the client, and a 0.1 client would wait
+    for its `join` forever, because it does not take `rate_limited` for an answer to one.
+  - The join bucket holds at least `maxRoomsPerConnection`, so a client that reconnects gets all of
+    its rooms back without waiting.
+  - Once the connection has closed, a join or an invalid frame over the limit is dropped. If it still
+    waited, a flooder would stay a member of its rooms for as long as its last frames take. If it ran
+    at once, connecting, flooding and hanging up in a loop would skip the limit.
+  - `leave`, `ping` and `moderate` are not limited. They are cheap and call no hook.
+  - `server.metrics()` counts the waits as `throttled`, because no client is told about them.
 - Frames from the server have no size limit of their own. The application controls what it
   broadcasts, and the high-water mark bounds what can wait for one client.
 - Room ids are case-sensitive. No characters need escaping in a Redis key or a URL path. `.`
@@ -388,15 +429,24 @@ so ordering reflects the approval order, which is what audiences actually see.
   emits wait, a moderator's too. `server.broadcast` is trusted and skips the queue.
 - The first decision wins. The event leaves the queue as it is decided, so a second moderator
   gets `not_pending`, and an event cannot be approved twice.
-- The sender hears nothing about the queue or a rejection. An application knows from
-  `events.moderated(type)` that an event will wait, and can say so. Telling the sender which
-  event was rejected needs an id on emits, which do not have one.
+- The sender is told the decision with `decided`, which names the emit by its `emitId`. It says nothing
+  about who decided, or why. It is not told that the event waits: an application knows that from
+  `events.moderated(type)`.
+  - An approval is told too, right after the event itself. The sender sees its event arrive either way,
+    but could not know which of two equal ones it was.
+  - The server that holds the sender's connection sends it, wherever the decision was made. It
+    remembers `emitId` only for that connection and only while it is in the room.
+  - So it is best effort. A sender that reconnected while its event waited does not hear of it. Keeping
+    the answer for them would need a name for the person that outlives a connection, and somewhere to
+    keep it. With Redis there is also no answer if this server had lost its connection at that moment,
+    because Redis keeps no record of decisions. An application where each answer counts can store them in
+    `onModeration`.
 - The queue holds at most 1,000 events per room. When it is full, new events are refused with
   `queue_full` and nothing older is thrown away: the sender can be told, and a moderator never
   loses an event while reading it. The cost is that a flood can fill the queue and lock others
   out. The emit limit slows that down but does not stop it: at 20 per second, one connection
   fills 1,000 places in 50 seconds. An application that takes questions from strangers should
-  allow each of them only a few, in `onEmit`.
+  allow each of them only a few, with `maxEmitsPerMinute` and `limitBy`.
 - All moderators share one queue on the server, and each connection keeps only its position in
   it. `pending` frames are sent as the socket drains, up to half the high-water mark, as in a
   replay. Otherwise a long queue would disconnect exactly the person who has to shorten it.

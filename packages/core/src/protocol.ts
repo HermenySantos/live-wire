@@ -47,6 +47,11 @@ const epoch = z.string().min(1).max(64);
  * before a server restart can never reach another one. Opaque: only send it back.
  */
 const pendingId = z.string().min(1).max(64);
+/**
+ * Names one emit, so that its sender knows what an answer is about. The client picks it and the
+ * server only sends it back, to that client alone.
+ */
+const emitId = z.string().min(1).max(64);
 
 /** Messages a client sends to the server. */
 export const clientMessageSchema = z.discriminatedUnion("kind", [
@@ -65,6 +70,7 @@ export const clientMessageSchema = z.discriminatedUnion("kind", [
     roomId: roomIdSchema,
     type: eventTypeSchema,
     data: z.unknown(),
+    emitId: emitId.optional(),
   }),
   /** A moderator's answer to one `pending` event. */
   z.object({
@@ -98,6 +104,9 @@ export const errorCodeSchema = z.enum([
   "unsupported_version",
   "unavailable",
 ]);
+
+/** What became of an event that waited for a moderator. */
+export const moderationDecisionSchema = z.enum(["approved", "rejected"]);
 
 /** Messages the server sends to a client. */
 export const serverMessageSchema = z.discriminatedUnion("kind", [
@@ -149,6 +158,17 @@ export const serverMessageSchema = z.discriminatedUnion("kind", [
   }),
   /** To moderators only: a `pending` event was approved or rejected, by any of them. */
   z.object({ v: version, kind: z.literal("resolved"), roomId: roomIdSchema, id: pendingId }),
+  /**
+   * To the sender only: a moderator decided on its event. Only sent for an emit that had an
+   * `emitId`, so a client from before this frame existed never gets one.
+   */
+  z.object({
+    v: version,
+    kind: z.literal("decided"),
+    roomId: roomIdSchema,
+    emitId,
+    decision: moderationDecisionSchema,
+  }),
   /** The answer to `ping`. */
   z.object({ v: version, kind: z.literal("pong") }),
   z.object({
@@ -157,9 +177,12 @@ export const serverMessageSchema = z.discriminatedUnion("kind", [
     code: errorCodeSchema,
     message: z.string(),
     roomId: roomIdSchema.optional(),
+    /** The refused emit, if it had one. */
+    emitId: emitId.optional(),
   }),
 ]);
 
+export type ModerationDecision = z.infer<typeof moderationDecisionSchema>;
 export type ErrorCode = z.infer<typeof errorCodeSchema>;
 export type RawClientMessage = z.infer<typeof clientMessageSchema>;
 export type RawServerMessage = z.infer<typeof serverMessageSchema>;
@@ -186,6 +209,7 @@ export type EmitMessage<E extends EventMap, K extends EventName<E> = EventName<E
     readonly roomId: string;
     readonly type: P;
     readonly data: EventData<E, P>;
+    readonly emitId?: string | undefined;
   };
 }[K];
 
@@ -210,7 +234,7 @@ export type ClientMessage<E extends EventMap> =
 export type ServerMessage<E extends EventMap> =
   | Extract<
       RawServerMessage,
-      { kind: "joined" | "left" | "skipped" | "resolved" | "pong" | "error" }
+      { kind: "joined" | "left" | "skipped" | "resolved" | "decided" | "pong" | "error" }
     >
   | EventEnvelope<E>
   | PendingEnvelope<E>;

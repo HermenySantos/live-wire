@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { record, say } from "../../server/test/adapter-contract.ts";
-import type { Change, Snapshot } from "../src/messages.ts";
+import { type Change, parseChange, type Snapshot } from "../src/messages.ts";
 import { type Position, RoomMirror } from "../src/room-mirror.ts";
 
 const event = (rev: number, seq = rev, epoch = "e1"): Change => ({
@@ -107,6 +107,16 @@ describe("RoomMirror", () => {
     expect(heard).toEqual(["reset"]);
     expect(mirror.view).toMatchObject({ epoch: "e2", seq: 1 });
     expect(reads).toEqual([]);
+  });
+
+  it("passes on what was decided, unless a server with live-wire 0.1 did not say", async () => {
+    const { mirror, heard, open } = setup();
+    const queue = ["a", "b", "c"].map((id, i) => queued(id, i + 1));
+    await open(snapshot(3, [], { queue }));
+    mirror.receive(parseChange("e1 4 resolved a approved"));
+    mirror.receive(parseChange("e1 5 resolved b rejected"));
+    mirror.receive(parseChange("e1 6 resolved c "));
+    expect(heard).toEqual(["approved a", "rejected b", "resolved c"]);
   });
 
   it("works out what happened to the queue while it was not listening", async () => {

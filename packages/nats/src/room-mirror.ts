@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import type { ModerationDecision } from "@live-wire/core";
 import {
   type AcceptedEvent,
   type RoomListener,
@@ -181,7 +182,10 @@ export class RoomMirror {
     this.#queueRev = queueRev;
     // A closed event is deleted after a while, so what is not listed is closed too.
     const open = new Set(queue.flatMap(({ id, status }) => (status === "closed" ? [] : [id])));
-    for (const { id } of [...state.queue.after(0)]) if (!open.has(id)) this.#resolve(id);
+    // The events above included every approved one, so what is closed and still here was rejected.
+    for (const { id } of [...state.queue.after(0)]) {
+      if (!open.has(id)) this.#resolve(id, "rejected");
+    }
     for (const id of [...this.#approved.keys()]) if (!open.has(id)) this.#approved.delete(id);
     for (const change of queue) this.#applyStatus(change);
     this.#forgetHeard();
@@ -225,14 +229,13 @@ export class RoomMirror {
 
   #addEvent({ event, item }: EventChange): void {
     this.#state.addEvent(event);
-    if (item) this.#resolve(item);
+    if (item) this.#resolve(item, "approved");
   }
 
   #applyStatus(change: QueueChange): void {
     const { id, status, event } = change;
     if (status === "closed" || !event) {
-      this.#approved.delete(id);
-      this.#resolve(id);
+      this.#resolve(id, this.#approved.delete(id) ? "approved" : "rejected");
     } else if (status === "approved") {
       // It leaves the queue when the event arrives, so that nobody sees it in neither place.
       if (!this.#approved.has(id)) this.#approved.set(id, { event, since: Date.now() });
@@ -242,9 +245,9 @@ export class RoomMirror {
     }
   }
 
-  #resolve(id: string): void {
+  #resolve(id: string, decision: ModerationDecision): void {
     this.#decided.delete(id);
-    this.#state.resolve(id);
+    this.#state.resolve(id, decision);
   }
 
   #pendingFrom({ id, rev }: QueueChange, event: AcceptedEvent) {

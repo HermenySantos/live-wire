@@ -57,6 +57,7 @@ function Connection() {
 
 function describe({ code }: LiveWireError): string {
   if (code === "queue_full") return "Too many questions are waiting. Try again in a moment.";
+  if (code === "rate_limited") return "That was a lot of questions. Wait a moment.";
   return "That did not work. Try again.";
 }
 
@@ -65,6 +66,16 @@ function Ask() {
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
   useEffect(() => client.onError((error) => setNote(describe(error))), []);
+  useEffect(
+    () =>
+      client.onDecision(({ decision }) => {
+        const isApproved = decision === "approved";
+        setNote(
+          isApproved ? "The host picked your question." : "The host passed on your question.",
+        );
+      }),
+    [],
+  );
 
   function submit(event: FormEvent) {
     event.preventDefault();

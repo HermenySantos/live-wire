@@ -25,27 +25,63 @@ Without `onJoin` and `onEmit`, anyone may join any room and send any event.
 
 ## Limits
 
-| limit                | default       | option                  | over the limit                   |
-| -------------------- | ------------- | ----------------------- | -------------------------------- |
-| incoming frame       | 64 KiB        | `maxPayloadBytes`       | connection closed with code 1009 |
-| rooms per connection | 32            | `maxRoomsPerConnection` | `too_many_rooms` error           |
-| emits per connection | 20 per second | `maxEmitsPerSecond`     | `rate_limited` error             |
-| waiting to be sent   | 1 MiB         | `highWaterMarkBytes`    | the event's `delivery` policy    |
-| waiting for approval | 1,000         | `maxPendingPerRoom`     | `queue_full` error               |
+| limit                | default       | option                      | over the limit                   |
+| -------------------- | ------------- | --------------------------- | -------------------------------- |
+| incoming frame       | 64 KiB        | `maxPayloadBytes`           | connection closed with code 1009 |
+| rooms per connection | 32            | `maxRoomsPerConnection`     | `too_many_rooms` error           |
+| emits per connection | 20 per second | `maxEmitsPerSecond`         | `rate_limited` error             |
+| emits of one event   | none          | `maxEmitsPerMinute`         | `rate_limited` error             |
+| joins per connection | 10 per second | `maxJoinsPerSecond`         | the connection waits             |
+| invalid frames       | 10 per second | `maxInvalidFramesPerSecond` | the connection waits             |
+| waiting to be sent   | 1 MiB         | `highWaterMarkBytes`        | the event's `delivery` policy    |
+| waiting for approval | 1,000         | `maxPendingPerRoom`         | `queue_full` error               |
 
 Fixed by the protocol: a room id is 1 to 128 characters from `A-Z a-z 0-9 _ . : -`, an event
 name is 1 to 64 characters, and a payload nests at most 64 arrays and objects.
 
 After a quiet second a connection may send its 20 emits at once. Raise the limit for things like
-shared cursors. It is per connection, and one person can open several, so count in `onEmit` for a
-limit per user or a stricter one per event. That matters for moderated events: at 20 per second, one
-connection fills the queue in 50 seconds.
+shared cursors.
+
+**If strangers can send moderated events, limit them further.** At 20 per second, one connection fills the
+queue in 50 seconds, and one person can open many connections:
+
+```ts
+const server = await createLiveWireServer({
+  events,
+  maxEmitsPerMinute: { question: 3 }, // three at once, then one every 20 seconds
+  limitBy: (request) => userIds.get(request), // one limit for all connections of a user
+  onJoin: async ({ request }) => {
+    const user = await loadUser(request.headers.cookie);
+    if (user) userIds.set(request, user.id); // a WeakMap<IncomingMessage, string>
+    return user !== undefined;
+  },
+});
+```
+
+`limitBy` runs for every emit and cannot be async. A connection without a name has its own limits.
+Each server counts for itself.
+
+A join over its limit is not lost. The server reads nothing more from that connection until it is due.
+A new connection may join `maxRoomsPerConnection` rooms at once, so a reconnect is not held up.
+
+The limits on joins and invalid frames are per connection. They do not stop somebody who opens thousands of connections: limit
+those per address in your proxy.
 
 ## Authorization
 
 - `onJoin({ request, roomId })` and `onEmit({ request, roomId, type, data })` answer `true` to
   allow. They may be async. Without them, everything is allowed.
 - `onJoin` runs again on every rejoin after a drop or a gap. A refused member leaves the room.
+- `server.removeMembers(roomId, (request) => ...)` takes members out at once, for example after a ban.
+  Change what `onJoin` answers first, because that is what keeps them out:
+
+  ```ts
+  banned.add(userId); // onJoin refuses who is in here
+  server.removeMembers("chat:1", (request) => userIds.get(request) === userId);
+  ```
+
+  It returns how many connections it removed. It only knows the ones on this server, so with several
+  servers call it on each, for example through a Redis channel of your own.
 - `onEmit` runs on every emit, so look a user up once and keep the result:
 
   ```ts
@@ -70,6 +106,7 @@ connection fills the queue in 50 seconds.
   to let a client see and decide it. Without `onJoin`, a server with moderated events throws at
   startup.
 - `onEmit` runs first, so moderators only see what it allows. `server.broadcast` skips the queue.
+- The sender hears what was decided, through `client.onDecision`, if it is still connected.
 - `onModeration(record)` is called with `action` `"submitted"`, `"approved"` or `"rejected"`,
   the event, `submittedBy` and `decidedBy` (requests, as in `userOf` above). Store it yourself.
 - The queue is in memory, unless you use an adapter. It is lost on a restart, and when a room stays empty past
@@ -105,7 +142,8 @@ longest outage to cover in seconds plus 10. See [the load test](https://github.c
 - A connection too slow for a `must-deliver` event is closed with code 4008
   (`CLOSE_SLOW_CONSUMER`). The live-wire client reconnects and replays by itself.
 - `server.metrics()` returns `connections`, `slowConnections`, `bufferedBytes`,
-  `maxBufferedBytes`, `dropped`, `coalesced`, `slowDisconnects` and `deadDisconnects`.
+  `maxBufferedBytes`, `dropped`, `coalesced`, `slowDisconnects`, `deadDisconnects` and
+  `throttled` (joins and invalid frames that had to wait).
 
 ## Dead connections
 
