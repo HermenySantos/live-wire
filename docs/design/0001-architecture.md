@@ -146,6 +146,7 @@ is for logs, and is kept short however bad the input was.
 | incoming frame             | 64 KiB (`maxPayloadBytes`)                  | connection closed with 1009 |
 | rooms per connection       | 32 (`maxRoomsPerConnection`)                | `too_many_rooms`            |
 | emits per connection       | 20 per second (`maxEmitsPerSecond`)         | `rate_limited`              |
+| emits of one event         | none, set with `maxEmitsPerMinute`          | `rate_limited`              |
 | joins per connection       | 10 per second (`maxJoinsPerSecond`)         | the connection waits        |
 | invalid frames             | 10 per second (`maxInvalidFramesPerSecond`) | the connection waits        |
 | bytes waiting for a client | 1 MiB (`highWaterMarkBytes`)                | see Back-pressure           |
@@ -154,7 +155,7 @@ is for logs, and is kept short however bad the input was.
 | event name                 | 1 to 64 characters                          | `defineEvents` throws       |
 | payload nesting            | 64 arrays and objects                       | `invalid_payload`           |
 
-- The first seven are server options. The rest are part of the protocol, because both ends
+- The first eight are server options. The rest are part of the protocol, because both ends
   check them and must agree.
 - The frame limit counts UTF-8 bytes of the whole frame, envelope included. It is enforced by
   `ws` before the frame is held in memory. 64 KiB is far above a chat message or a vote, and
@@ -171,8 +172,20 @@ is for logs, and is kept short however bad the input was.
     that `onEmit` or the queue then refuses has used up its place, and so has one to a room the
     connection is not in.
   - It protects rooms, hooks and moderators. The server still reads and validates every frame.
-  - It is per connection, and one person can open many. A limit per user or per address belongs
-    in `onEmit`, which gets the request, or in a proxy.
+  - It is per connection, and one person can open many. `limitBy` names the person behind a request,
+    and all connections of one person then share the limits on emits. live-wire cannot know who that
+    is by itself: an address can stand for a whole office, and a user id is the application's.
+  - What a person has used is remembered for a minute after their last emit, so reconnecting does not
+    help. By then every bucket is full again, and forgetting them changes nothing.
+  - `limitBy` is not async. It runs for every emit, and before `onEmit`, to keep a flood away from
+    lookups. `onJoin` has run by then and can have stored the user. If `limitBy` fails, the emit counts
+    for its connection alone: without an answer there is still a limit.
+  - Each server counts for itself. A shared count would cost a round trip per emit. Someone with
+    connections to three servers can emit three times as much.
+- `maxEmitsPerMinute` sets a stricter limit per event type, with a bucket that holds one minute's
+  worth. It is per minute because the events that need it, such as questions to a moderator, come
+  a few at a time. An emit has to pass both limits. It has no default, because only the
+  application knows what is much.
 - Joins and invalid frames reach no other client, but a join costs an `onJoin` lookup and up to a
   whole replay, and an invalid frame costs a decode and an answer. Both have a token bucket too.
   - Over the limit the server waits, and reads nothing more from that connection until it goes on. An
@@ -409,7 +422,7 @@ so ordering reflects the approval order, which is what audiences actually see.
   loses an event while reading it. The cost is that a flood can fill the queue and lock others
   out. The emit limit slows that down but does not stop it: at 20 per second, one connection
   fills 1,000 places in 50 seconds. An application that takes questions from strangers should
-  allow each of them only a few, in `onEmit`.
+  allow each of them only a few, with `maxEmitsPerMinute` and `limitBy`.
 - All moderators share one queue on the server, and each connection keeps only its position in
   it. `pending` frames are sent as the socket drains, up to half the high-water mark, as in a
   replay. Otherwise a long queue would disconnect exactly the person who has to shorten it.

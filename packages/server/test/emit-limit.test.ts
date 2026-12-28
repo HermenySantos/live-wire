@@ -24,9 +24,9 @@ describe("maxEmitsPerSecond, over real sockets", () => {
       ...options,
     });
     cleanups.push(() => server.close());
-    return async () => {
+    return async (user = "") => {
       const client = createLiveWireClient({
-        url: `ws://127.0.0.1:${server.port}`,
+        url: `ws://127.0.0.1:${server.port}/${user}`,
         events,
         WebSocket,
       });
@@ -106,5 +106,77 @@ describe("maxEmitsPerSecond, over real sockets", () => {
     client.emit("r", "note", { n: 1 });
     await expect.poll(() => notes).toEqual([1]);
     expect(errors).toEqual([]);
+  });
+
+  it("gives one person one limit on all of their connections, also after a reconnect", async () => {
+    const connect = await start({ maxEmitsPerMinute: { note: 3 }, limitBy: ({ url }) => url });
+    const [phone, laptop, other] = [
+      await connect("ann"),
+      await connect("ann"),
+      await connect("bo"),
+    ];
+    phone.client.emit("r", "note", { n: 1 });
+    phone.client.emit("r", "note", { n: 2 });
+    await expect.poll(() => other.notes).toEqual([1, 2]);
+    laptop.client.emit("r", "note", { n: 3 });
+    laptop.client.emit("r", "note", { n: 4 });
+    await expect.poll(() => laptop.errors).toEqual([{ code: "rate_limited", roomId: "r" }]);
+    phone.client.close();
+    laptop.client.close();
+
+    const back = await connect("ann");
+    back.client.emit("r", "note", { n: 5 });
+    await expect.poll(() => back.errors).toEqual([{ code: "rate_limited", roomId: "r" }]);
+    other.client.emit("r", "note", { n: 100 });
+    await expect.poll(() => other.notes).toEqual([1, 2, 3, 100]);
+  });
+
+  it("holds one event to a limit per minute and leaves the others alone", async () => {
+    const submitted: number[] = [];
+    const connect = await start({
+      maxEmitsPerMinute: { question: 2 },
+      onModeration: ({ data }) => void submitted.push(data.n),
+    });
+    const { client, errors, notes } = await connect();
+    for (let n = 1; n <= 4; n++) {
+      client.emit("r", "question", { n });
+      client.emit("r", "note", { n });
+    }
+    await expect.poll(() => notes).toEqual([1, 2, 3, 4]);
+    expect(submitted).toEqual([1, 2]);
+    expect(errors.map(({ code }) => code)).toEqual(["rate_limited", "rate_limited"]);
+  });
+
+  it.each([
+    { how: "gives no name", limitBy: () => undefined, failures: 0 },
+    {
+      how: "throws",
+      limitBy: () => {
+        throw new Error("no session");
+      },
+      failures: 3,
+    },
+    // What a JavaScript caller could return by mistake. Each promise would be a new person.
+    { how: "is async", limitBy: () => JSON.parse("{}"), failures: 3 },
+  ])("limits the connection by itself if limitBy $how", async ({ limitBy, failures }) => {
+    const failed: unknown[] = [];
+    const connect = await start({
+      maxEmitsPerSecond: 2,
+      limitBy,
+      onHookError: (error) => failed.push(error),
+    });
+    const flooder = await connect();
+    const other = await connect();
+    for (let n = 1; n <= 3; n++) flooder.client.emit("r", "note", { n });
+    await expect.poll(() => flooder.errors).toHaveLength(1);
+    expect(failed).toHaveLength(failures);
+    other.client.emit("r", "note", { n: 100 });
+    await expect.poll(() => other.notes).toEqual([1, 2, 100]);
+  });
+
+  it("refuses a limit per minute that is off or names no event", async () => {
+    await expect(start({ maxEmitsPerMinute: { note: 0 } })).rejects.toThrow(RangeError);
+    const typo = JSON.parse('{ "qestion": 3 }');
+    await expect(start({ maxEmitsPerMinute: typo })).rejects.toThrow(/unknown event "qestion"/);
   });
 });

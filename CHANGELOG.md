@@ -11,6 +11,9 @@ protocol has its own version, which client and server agree on when they connect
 
 ### Added
 
+- **Limits on emits per person and per event.** `limitBy` names the person behind a connection, and all of
+  that person's connections share one limit, also after a reconnect. `maxEmitsPerMinute` sets a stricter
+  limit for some events, such as `{ question: 3 }`. Use both if strangers can send moderated events.
 - **Limits on joins and invalid frames.** A connection may make 10 joins and send 10 invalid frames per
   second (`maxJoinsPerSecond`, `maxInvalidFramesPerSecond`). Over that, the server makes it wait and
   refuses nothing. A client can still join `maxRoomsPerConnection` rooms at once, so reconnecting is as fast

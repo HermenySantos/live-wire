@@ -30,6 +30,7 @@ Without `onJoin` and `onEmit`, anyone may join any room and send any event.
 | incoming frame       | 64 KiB        | `maxPayloadBytes`           | connection closed with code 1009 |
 | rooms per connection | 32            | `maxRoomsPerConnection`     | `too_many_rooms` error           |
 | emits per connection | 20 per second | `maxEmitsPerSecond`         | `rate_limited` error             |
+| emits of one event   | none          | `maxEmitsPerMinute`         | `rate_limited` error             |
 | joins per connection | 10 per second | `maxJoinsPerSecond`         | the connection waits             |
 | invalid frames       | 10 per second | `maxInvalidFramesPerSecond` | the connection waits             |
 | waiting to be sent   | 1 MiB         | `highWaterMarkBytes`        | the event's `delivery` policy    |
@@ -39,14 +40,31 @@ Fixed by the protocol: a room id is 1 to 128 characters from `A-Z a-z 0-9 _ . : 
 name is 1 to 64 characters, and a payload nests at most 64 arrays and objects.
 
 After a quiet second a connection may send its 20 emits at once. Raise the limit for things like
-shared cursors. It is per connection, and one person can open several, so count in `onEmit` for a
-limit per user or a stricter one per event. That matters for moderated events: at 20 per second, one
-connection fills the queue in 50 seconds.
+shared cursors.
+
+**If strangers can send moderated events, limit them further.** At 20 per second, one connection fills the
+queue in 50 seconds, and one person can open many connections:
+
+```ts
+const server = await createLiveWireServer({
+  events,
+  maxEmitsPerMinute: { question: 3 }, // three at once, then one every 20 seconds
+  limitBy: (request) => userIds.get(request), // one limit for all connections of a user
+  onJoin: async ({ request }) => {
+    const user = await loadUser(request.headers.cookie);
+    if (user) userIds.set(request, user.id); // a WeakMap<IncomingMessage, string>
+    return user !== undefined;
+  },
+});
+```
+
+`limitBy` runs for every emit and cannot be async. A connection without a name has its own limits.
+Each server counts for itself.
 
 A join over its limit is not lost. The server reads nothing more from that connection until it is due.
 A new connection may join `maxRoomsPerConnection` rooms at once, so a reconnect is not held up.
 
-These limits are per connection. They do not stop somebody who opens thousands of connections: limit
+The limits on joins and invalid frames are per connection. They do not stop somebody who opens thousands of connections: limit
 those per address in your proxy.
 
 ## Authorization

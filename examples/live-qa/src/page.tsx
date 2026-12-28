@@ -57,6 +57,7 @@ function Connection() {
 
 function describe({ code }: LiveWireError): string {
   if (code === "queue_full") return "Too many questions are waiting. Try again in a moment.";
+  if (code === "rate_limited") return "That was a lot of questions. Wait a moment.";
   return "That did not work. Try again.";
 }
 
