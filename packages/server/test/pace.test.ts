@@ -108,8 +108,16 @@ describe("limits on joins and invalid frames, over real sockets", () => {
     expect(server.metrics().throttled).toBe(1);
   });
 
-  it("does not keep a flooder in its rooms after it is gone", async () => {
-    await start({ maxJoinsPerSecond: 1, maxRoomsPerConnection: 1 });
+  it("forgets a flooder that hangs up, and what it had waiting", async () => {
+    let asked = 0;
+    await start({
+      maxJoinsPerSecond: 1,
+      maxRoomsPerConnection: 1,
+      onJoin: () => {
+        asked += 1;
+        return true;
+      },
+    });
     const { socket, frames, join } = await open();
     // At one per second, what the server has already read would take minutes.
     for (let i = 0; i < 300; i++) join("r");
@@ -117,6 +125,9 @@ describe("limits on joins and invalid frames, over real sockets", () => {
     expect(server.roomSize("r")).toBe(1);
     socket.terminate();
     await expect.poll(() => server.roomSize("r"), { timeout: 3000 }).toBe(0);
+    // The first, and the few that came due before the server noticed. Running the rest would let
+    // a flooder skip the limit by connecting again and again.
+    expect(asked).toBeLessThan(5);
   });
 
   it("closes while a join is waiting", async () => {

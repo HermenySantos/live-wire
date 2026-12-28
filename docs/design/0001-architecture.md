@@ -208,8 +208,9 @@ is for logs, and is kept short however bad the input was.
     for its `join` forever, because it does not take `rate_limited` for an answer to one.
   - The join bucket holds at least `maxRoomsPerConnection`, so a client that reconnects gets all of
     its rooms back without waiting.
-  - A frame that was read before the connection closed no longer waits. Otherwise a flooder would
-    stay a member of its rooms for as long as its last frames take.
+  - Once the connection has closed, a join or an invalid frame over the limit is dropped. If it still
+    waited, a flooder would stay a member of its rooms for as long as its last frames take. If it ran
+    at once, connecting, flooding and hanging up in a loop would skip the limit.
   - `leave`, `ping` and `moderate` are not limited. They are cheap and call no hook.
   - `server.metrics()` counts the waits as `throttled`, because no client is told about them.
 - Frames from the server have no size limit of their own. The application controls what it

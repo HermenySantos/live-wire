@@ -697,10 +697,14 @@ export async function createLiveWireServer<E extends EventMap>(
      */
     function paced(limit: TokenBucket, action: () => void | Promise<void>): void | Promise<void> {
       const waitMs = limit.reserve();
-      // What a closed connection sent last is finished at once, or it would stay in its rooms.
-      if (waitMs === 0 || socket.readyState !== socket.OPEN) return action();
+      if (waitMs === 0) return action();
+      // Nobody is there to wait for the answer. Waiting anyway would keep a closed connection in its
+      // rooms, and not waiting would let a flooder skip the limit by hanging up.
+      if (socket.readyState !== socket.OPEN) return;
       throttled += 1;
-      return sleep(waitMs, undefined, { ref: false }).then(action);
+      return sleep(waitMs, undefined, { ref: false }).then(() => {
+        if (socket.readyState === socket.OPEN) return action();
+      });
     }
 
     function refuseFrame({ code, message, roomId, emitId }: DecodeError): void | Promise<void> {
