@@ -4,6 +4,11 @@ A 12-week plan, about 20 hours a week, from Monday 14 December 2026 to Sunday 7 
 Each week ends with something that runs, has tests and is written up. Dates are targets, not
 promises.
 
+**Everything below except the blog post was done by 24 December 2026**, when 0.1.0 was released, well ahead
+of these dates. What came
+after that is in the [changelog](./CHANGELOG.md), and what does not scale yet is in
+[Scaling live-wire](./docs/scaling.md#what-does-not-scale-yet).
+
 ## Done before the restart (31 October 2026)
 
 Foundations: monorepo, strict TypeScript, CI. `defineEvents`, envelope and codec with tests.

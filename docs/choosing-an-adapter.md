@@ -95,7 +95,8 @@ Measured on 31 December 2026, 3 runs of 5 seconds each, after a second of warm-u
 Until 31 December 2026 this table said 20,000 to 21,000 events per second for NATS and 73,000 to 76,000 for
 Redis. **The NATS number was low because of our adapter.** When a server sent an event to a room that it
 had no members in, the adapter first looked up the room with a JetStream API request, for every single
-event. All events of this test are of that kind. Now it [remembers the room](./design/0003-nats.md#epochs-and-lifetime).
+event. All events of this test are of that kind. Now it [remembers the room](./design/0003-nats.md#epochs-and-lifetime). The fix
+is on `main` and will be in 0.2.0. Version 0.1.0 on npm does not have it.
 
 On the VM of the table above, the old adapter did 25,000 and 26,000 (two runs). The rest of the difference
 is the VM, which is faster than the one used before. The other tables on this page are from the earlier VM. Their
