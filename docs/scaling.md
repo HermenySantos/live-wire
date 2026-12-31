@@ -111,7 +111,7 @@ This follows from how the client retries and from the single-server numbers. It 
 whole.
 
 **Move on when** rooms have to survive a crash of the broker itself, or if you already run NATS and not
-Redis. Not for speed: Redis is the faster of the two.
+Redis. Not for speed: live-wire is faster with Redis.
 
 ## Stage 3: several servers with a broker
 
@@ -125,7 +125,9 @@ loses nothing, and nobody has to resync.
 
 - **Rooms are expensive.** An empty one takes 50 to 85 KiB in NATS instead of under 1 KiB, and 1,000 rooms
   that opened at once took a second. We tested up to 1,000 rooms.
-- 20,000 events per second in order instead of 75,000.
+- Fewer events per second in order: 53,000 to 61,000 where Redis did 89,000 to 103,000, with three servers
+  and the broker on [one VM](./choosing-an-adapter.md#putting-events-in-order). Our servers were the limit
+  there, not NATS.
 - A longer p99, as in the table above.
 
 ## What does not scale yet

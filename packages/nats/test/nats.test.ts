@@ -87,6 +87,87 @@ describe.skipIf(skipNats)("rooms on several servers", () => {
     await Promise.all(all.map(({ opened }) => opened.close()));
   });
 
+  describe("sending to a room that is open on another server only", () => {
+    // Long enough for an epoch to be remembered, which stops 5 seconds before the room may end.
+    const options = { ...context, replayBufferSize: 100, roomGraceMs: 6000 };
+    const open = () => adapter({ renewEveryMs: 500 })(options);
+
+    /** Count how often anybody asks for the entry of a room while `action` runs. */
+    const lookupsDuring = (action: () => Promise<void>) =>
+      nats.use(async (connection) => {
+        let lookups = 0;
+        connection.subscribe("$JS.API.STREAM.MSG.GET.live-wire_rooms", {
+          callback: () => {
+            lookups += 1;
+          },
+        });
+        await connection.flush();
+        await action();
+        await connection.flush();
+        return lookups;
+      });
+
+    it("looks for the room once and not for every event", async () => {
+      // No renewals, which look for the room too.
+      const quiet = () => adapter({ renewEveryMs: 60_000 })(options);
+      const [here, there] = [await quiet(), await quiet()];
+      const { heard, listener } = record();
+      await there.open("r", listener);
+      const lookups = await lookupsDuring(async () => {
+        for (let n = 1; n <= 20; n++) expect(await here.append("r", say(n))).toBe(n);
+      });
+      expect(lookups).toBe(1);
+      await expect.poll(() => heard).toHaveLength(20);
+      await Promise.all([here.close(), there.close()]);
+    });
+
+    it("notices that the room has ended, and that another server has opened it again", {
+      timeout: 20_000,
+    }, async () => {
+      const [here, there] = [await open(), await open()];
+      const { epoch } = await there.open("r", record().listener);
+      expect(await here.append("r", say("old"))).toBe(1);
+      there.release("r");
+      // Send all the time, so that an epoch that is remembered for too long would be used.
+      await expect.poll(() => here.append("r", say("old")), { timeout: 12_000 }).toBe(0);
+
+      const { heard, listener } = record();
+      const view = await there.open("r", listener);
+      expect(view.epoch).not.toBe(epoch);
+      // The streams of the old epoch are still there, and would take the event.
+      expect(await nats.streams()).toContain(`live-wire_events_r_${epoch}`);
+      expect(await here.append("r", say("new"))).toBe(1);
+      await expect.poll(() => heard).toEqual(['1:chat:"new"']);
+      await Promise.all([here.close(), there.close()]);
+    });
+
+    it("follows the room to a new epoch after its events were lost", async () => {
+      const [here, there] = [await open(), await open()];
+      const { heard, listener } = record();
+      const view = await there.open("r", listener);
+      const { epoch } = view;
+      expect(await here.append("r", say("old"))).toBe(1);
+      await nats.use(async (connection) => {
+        await connection.request(`$JS.API.STREAM.DELETE.live-wire_events_r_${epoch}`);
+      });
+      await there.refresh("r");
+      expect(view.epoch).not.toBe(epoch);
+      expect(await here.append("r", say("new"))).toBe(1);
+      await expect.poll(() => heard.at(-1)).toBe('1:chat:"new"');
+      await Promise.all([here.close(), there.close()]);
+    });
+
+    it("answers 0 when the room is lost and nobody has it open", async () => {
+      const [here, there] = [await open(), await open()];
+      await there.open("r", record().listener);
+      expect(await here.append("r", say(1))).toBe(1);
+      await there.close();
+      await nats.deleteStreams();
+      expect(await here.append("r", say(2))).toBe(0);
+      await here.close();
+    });
+  });
+
   it("completes an approval that another server did not get to finish", async () => {
     const [a, b] = [await adapter()(context), await adapter({ renewEveryMs: 500 })(context)];
     const { heard, listener } = record();
