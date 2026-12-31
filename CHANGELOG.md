@@ -30,6 +30,12 @@ protocol has its own version, which client and server agree on when they connect
 - `RoomListener.onResolved` gets the decision as a second argument, and `RoomState.resolve` takes one. If you
   wrote your own adapter, it still compiles and works, but senders are not told until you pass it.
 
+### Fixed
+
+- **`@live-wire/nats` no longer looks up the room for every event** that a server sends to a room without
+  having members in it. Those events cost two round trips to NATS and now cost one. In our test, throughput went from
+  about 25,000 to between 54,000 and 61,000 events per second on the same machine.
+
 ### Compatibility
 
 The wire protocol is still version 1. Clients and servers of 0.1 and 0.2 work together, also on one Redis or

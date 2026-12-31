@@ -18,6 +18,7 @@ import {
   jetstreamManager,
   type StoredMsg,
   type StreamConfig,
+  type StreamInfo,
 } from "@nats-io/jetstream";
 import {
   connect,
@@ -29,6 +30,7 @@ import {
   type Subscription,
 } from "@nats-io/transport-node";
 import { z } from "zod";
+import { type FoundRoom, KnownEpochs } from "./known-epochs.ts";
 import { forEachLimited } from "./limit.ts";
 import {
   type EventChange,
@@ -155,6 +157,8 @@ class NatsAdapter implements Adapter {
   readonly #context: AdapterContext;
   /** The rooms that are open on this server. */
   readonly #rooms = new Map<string, { mirror: RoomMirror; subscription: Subscription }>();
+  /** The epochs of rooms that are not open here, for events that this server sends to them. */
+  readonly #epochs = new KnownEpochs((roomId) => this.#lookUp(roomId), REQUEST_TIMEOUT_MS);
   #connected = true;
   #closing = false;
   /** Requests without an answer yet. NATS will not answer them on another connection. */
@@ -232,12 +236,16 @@ class NatsAdapter implements Adapter {
     const publish = (epoch: string) =>
       this.#publish(this.#names.events(roomId, epoch), encodeEvent(event));
     if (mirror) return this.#inRoom(mirror, publish);
-    const epoch = (await this.#findRoom(roomId))?.epoch;
+    const epoch = await this.#epochs.get(roomId);
     if (!epoch) return 0;
     try {
       return await publish(epoch);
     } catch (error) {
-      if (isUnheard(error) && !(await this.#lastSeq(roomId, epoch))) return 0;
+      if (!isUnheard(error)) throw error;
+      this.#epochs.forget(roomId, epoch);
+      const current = await this.#epochs.get(roomId);
+      if (current && current !== epoch) return publish(current);
+      if (!current || !(await this.#lastSeq(roomId, epoch))) return 0;
       throw error;
     }
   }
@@ -435,8 +443,10 @@ class NatsAdapter implements Adapter {
     throw new Error(`Room "${roomId}" kept changing while it was opened`);
   }
 
-  /** The room's entry, and its place in the stream. */
-  async #findRoom(roomId: string): Promise<{ epoch: string; rev: number } | undefined> {
+  /** The room's entry, its place in the stream, and when NATS will delete it. */
+  async #findRoom(
+    roomId: string,
+  ): Promise<{ epoch: string; rev: number; endsAt: number } | undefined> {
     const query = { last_by_subj: this.#names.room(roomId) };
     const get = () => this.#ask(() => this.#manager.streams.getMessage(this.#names.rooms, query));
     let message: StoredMsg | null;
@@ -447,7 +457,22 @@ class NatsAdapter implements Adapter {
       await this.#createRoomsStream(); // NATS came back empty
       message = await get();
     }
-    return message ? { epoch: epochSchema.parse(message.string()), rev: message.seq } : undefined;
+    if (!message) return undefined;
+    const ttlMs = Number.parseInt(message.header.get("Nats-TTL"), 10) * 1000;
+    const endsAt = message.time.getTime() + ttlMs;
+    return { epoch: epochSchema.parse(message.string()), rev: message.seq, endsAt };
+  }
+
+  /** The room's epoch, and how much longer its entry lives by the clock of NATS. */
+  async #lookUp(roomId: string): Promise<FoundRoom | undefined> {
+    const [found, now] = await Promise.all([this.#findRoom(roomId), this.#clock()]);
+    return found && { epoch: found.epoch, lifeMs: now === undefined ? 0 : found.endsAt - now };
+  }
+
+  /** What time it is for NATS, whose clock decides when an entry ends. */
+  async #clock(): Promise<number | undefined> {
+    const { ts } = (await this.#info(this.#names.rooms)) ?? {};
+    return ts === undefined ? undefined : Date.parse(ts);
   }
 
   /** False if the entry is not the one that was found. */
@@ -475,8 +500,12 @@ class NatsAdapter implements Adapter {
    * stream's leader answers this. A replica may lag behind and make a healthy room look old.
    */
   async #lastRev(stream: string): Promise<number | undefined> {
+    return (await this.#info(stream))?.state.last_seq;
+  }
+
+  async #info(stream: string): Promise<StreamInfo | undefined> {
     try {
-      return (await this.#ask(() => this.#manager.streams.info(stream))).state.last_seq;
+      return await this.#ask(() => this.#manager.streams.info(stream));
     } catch (error) {
       if (hasCode(error, STREAM_NOT_FOUND)) return undefined;
       throw error;
@@ -590,6 +619,7 @@ class NatsAdapter implements Adapter {
     for await (const status of this.#connection.status()) {
       if (status.type === "disconnect") {
         this.#connected = false;
+        this.#epochs.clear();
         const error = new Error("Lost the connection to NATS");
         for (const abandon of this.#abandon) abandon(error);
         this.#report(error);
@@ -605,6 +635,7 @@ class NatsAdapter implements Adapter {
   async #renewAll(): Promise<void> {
     if (!this.#connected || this.#renewing) return;
     this.#renewing = true;
+    this.#epochs.prune();
     try {
       const failures = await forEachLimited(MAX_PARALLEL, this.#rooms, async ([roomId, room]) => {
         await room.mirror.sync();
