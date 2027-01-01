@@ -20,9 +20,9 @@ minute, networks are flaky, and you cannot ask the audience to refresh.
 - **One server or several.** Rooms can span processes through Redis or NATS JetStream, with the same
   application code.
 
-> **Status: early.** Version 0.1.0 is [on npm](https://www.npmjs.com/org/live-wire). No real event has run on
-> it so far, and APIs may change between 0.x versions. `main` is ahead of npm: the
-> [changelog](./CHANGELOG.md) says what 0.2.0 adds and what is missing.
+> **Status: early.** The packages are [on npm](https://www.npmjs.com/org/live-wire). No real event has run on
+> them so far, and APIs may change between 0.x versions. The [changelog](./CHANGELOG.md) says what each
+> version adds and what is missing.
 
 [Quick start](#quick-start) · [Guide](./docs/guide.md) · [Packages](#packages) ·
 [Several servers](#several-servers) · [Performance](#performance) · [How it works](#how-it-works) ·
