@@ -4,7 +4,9 @@ import type {
   Adapter,
   AdapterContext,
   AdapterFactory,
+  Peers,
   PendingItem,
+  Removal,
   RoomListener,
   RoomView,
   Submission,
@@ -39,6 +41,7 @@ import {
   parseQueued,
   type QueueChange,
   type Received,
+  removalSchema,
   STATUS,
 } from "./messages.ts";
 import { Names } from "./names.ts";
@@ -85,6 +88,9 @@ const UNPUBLISHED_AFTER_MS = 5000;
 const DUPLICATE_WINDOW_MS = 60 * 60 * 1000;
 /** How long a closed queue entry is kept, for servers that are listening. The rest see it gone. */
 const CLOSED_TTL = "60s";
+/** How much of the stream of removals is kept, for servers that lost their connection for a while. */
+const REMOVALS_KEPT = 10_000;
+const REMOVALS_KEPT_MS = 24 * 60 * 60 * 1000;
 /** Most messages asked for at once. */
 const BATCH = 1000;
 /** Tries to find a room's current epoch while other servers change it. */
@@ -147,7 +153,10 @@ function checkVersion(version = "unknown"): void {
   }
 }
 
-class NatsAdapter implements Adapter {
+class NatsAdapter implements Adapter, Peers {
+  readonly peers = this;
+  /** Tells this server's own messages from those of others. */
+  readonly #serverId = randomUUID();
   readonly #connection: NatsConnection;
   readonly #manager: JetStreamManager;
   readonly #jetstream: JetStreamClient;
@@ -159,6 +168,10 @@ class NatsAdapter implements Adapter {
   readonly #rooms = new Map<string, { mirror: RoomMirror; subscription: Subscription }>();
   /** The epochs of rooms that are not open here, for events that this server sends to them. */
   readonly #epochs = new KnownEpochs((roomId) => this.#lookUp(roomId), REQUEST_TIMEOUT_MS);
+  /** Up to where this server has read which stream of removals. */
+  #removalsRead = { created: "", seq: 0 };
+  /** Reads of the stream of removals, one after the other. */
+  #reading: Promise<void> = Promise.resolve();
   #connected = true;
   #closing = false;
   /** Requests without an answer yet. NATS will not answer them on another connection. */
@@ -191,6 +204,13 @@ class NatsAdapter implements Adapter {
   async start(): Promise<void> {
     void this.#watchConnection();
     await this.#createRoomsStream();
+    this.#connection.subscribe(this.#names.usage, { callback: this.#onUsage });
+    this.#connection.subscribe(this.#names.removed, {
+      callback: () => void this.#onRemoval(),
+    });
+    // Nobody is connected to this server yet, so what was removed before does not concern it.
+    const { created = "", state } = (await this.#info(this.#names.removalStream)) ?? {};
+    this.#removalsRead = { created, seq: state?.last_seq ?? 0 };
     this.#renewal = setInterval(() => void this.#renewAll(), this.#renewEveryMs);
     this.#renewal.unref();
   }
@@ -291,6 +311,25 @@ class NatsAdapter implements Adapter {
     return (await this.#decide(roomId, item, "", closed)) !== undefined;
   }
 
+  async shareUsage(usage: string): Promise<void> {
+    // The client would keep it for the next connection, and it would count much too late.
+    if (!this.#connected) throw new Error("Not connected to NATS");
+    this.#connection.publish(this.#names.usage, `${this.#serverId} ${usage}`);
+  }
+
+  async remove(removal: Removal): Promise<void> {
+    const body = JSON.stringify({ from: this.#serverId, ...removal });
+    const publish = () => this.#publish(this.#names.removals, body);
+    try {
+      await publish();
+    } catch (error) {
+      if (!isUnheard(error)) throw error;
+      // The first one ever, or NATS came back empty.
+      await this.#createRemovals();
+      await publish();
+    }
+  }
+
   async close(): Promise<void> {
     this.#closing = true;
     clearInterval(this.#renewal);
@@ -380,6 +419,45 @@ class NatsAdapter implements Adapter {
     } catch (error) {
       this.#report(error);
     }
+  }
+
+  readonly #onUsage = (error: Error | null, message: Msg): void => {
+    try {
+      if (error) throw error;
+      const text = message.string();
+      const space = text.indexOf(" ");
+      if (text.slice(0, space) !== this.#serverId) this.#context.onUsage(text.slice(space + 1));
+    } catch (error) {
+      this.#report(error);
+    }
+  };
+
+  #onRemoval(): Promise<void> {
+    this.#reading = this.#reading.then(() => this.#readRemovals()).catch(this.#report);
+    return this.#reading;
+  }
+
+  /** Read on from the last one. A message that says so may get lost, but not what it is about. */
+  async #readRemovals(): Promise<void> {
+    const info = await this.#info(this.#names.removalStream);
+    if (!info) return;
+    const { created, state } = info;
+    // Another stream than before: NATS lost the old one, and everything in this one is new. If it
+    // only went back to an old copy, what the copy holds has been read.
+    if (created !== this.#removalsRead.created) this.#removalsRead = { created, seq: 0 };
+    const seq = Math.min(this.#removalsRead.seq, state.last_seq);
+    this.#removalsRead = { created, seq };
+    if (state.messages === 0) return;
+    const first = Math.max(seq + 1, state.first_seq);
+    await this.#readStream(this.#names.removalStream, first, state.last_seq, ({ rev, json }) => {
+      this.#removalsRead = { created, seq: rev };
+      try {
+        const { from, ...removal } = removalSchema.parse(json());
+        if (from !== this.#serverId) this.#context.onRemoval(removal);
+      } catch (error) {
+        this.#report(error);
+      }
+    });
   }
 
   /** Create the room if needed, keep it alive, and read what the mirror lacks. */
@@ -545,6 +623,16 @@ class NatsAdapter implements Adapter {
     });
   }
 
+  async #createRemovals(): Promise<void> {
+    await this.#createStream({
+      name: this.#names.removalStream,
+      subjects: [this.#names.removals],
+      max_msgs: REMOVALS_KEPT,
+      max_age: nanos(REMOVALS_KEPT_MS),
+      republish: { src: this.#names.removals, dest: this.#names.removed },
+    });
+  }
+
   async #createEvents(roomId: string, epoch: string): Promise<void> {
     const subject = this.#names.events(roomId, epoch);
     await this.#createStream({
@@ -637,6 +725,7 @@ class NatsAdapter implements Adapter {
     this.#renewing = true;
     this.#epochs.prune();
     try {
+      await this.#onRemoval();
       const failures = await forEachLimited(MAX_PARALLEL, this.#rooms, async ([roomId, room]) => {
         await room.mirror.sync();
         const { epoch } = room.mirror.view;

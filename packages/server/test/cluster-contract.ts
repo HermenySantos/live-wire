@@ -1,3 +1,5 @@
+import type { IncomingMessage } from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
 import { expect, it } from "vitest";
 import type { cluster } from "./cluster.ts";
 
@@ -86,5 +88,51 @@ export function itSharesRooms({ start, connect, join, errors }: ReturnType<typeo
     await expect.poll(() => ann.heard).toEqual(["1:done"]);
     const mod = await join(b, "mod");
     await expect.poll(mod.waiting).toEqual(["x", "y", "z"]);
+  });
+
+  const userOf = ({ url }: IncomingMessage) => url?.split("user=")[1];
+
+  it("holds a person to one limit on all servers", async () => {
+    const options = { limitBy: userOf, maxEmitsPerMinute: { chat: 3 } };
+    const [a, b] = await Promise.all([start(options), start(options)]);
+    const [phone, laptop, bob] = [await join(a), await join(b), await join(b, "bob")];
+    for (const text of ["1", "2", "3"]) phone.client.emit("r", "chat", text);
+    await expect.poll(() => bob.heard.length).toBe(3);
+    await sleep(300); // they tell each other ten times per second
+    laptop.client.emit("r", "chat", "4");
+    await expect.poll(() => laptop.codes).toEqual(["rate_limited"]);
+    bob.client.emit("r", "chat", "mine");
+    await expect.poll(() => bob.heard.at(-1)).toBe("4:mine");
+    expect(errors).toEqual([]);
+  });
+
+  it("removes a person from a room on every server, and nobody else", async () => {
+    const options = { identify: userOf };
+    const [a, b, c] = await Promise.all([start(options), start(options), start(options)]);
+    const [phone, laptop] = [await join(a), await join(b)];
+    const bob = await join(b, "bob");
+    await laptop.client.join("other");
+    await a.broadcast("r", "chat", "before");
+    await expect.poll(() => laptop.heard).toEqual(["1:before"]);
+
+    // From a server that they are not connected to.
+    await c.removePerson("r", "ann");
+    await expect.poll(() => phone.codes).toEqual(["join_forbidden"]);
+    await expect.poll(() => laptop.codes).toEqual(["join_forbidden"]);
+    await c.broadcast("r", "chat", "after");
+    await c.broadcast("other", "chat", "still here");
+    await expect.poll(() => bob.heard).toEqual(["1:before", "2:after"]);
+    await expect.poll(() => laptop.heard).toEqual(["1:before", "1:still here"]);
+    expect(phone.heard).toEqual(["1:before"]);
+
+    // It happens once. A later start or a second removal does not bring it back.
+    await phone.client.join("r");
+    const d = await start(options);
+    const tablet = await join(d);
+    await c.removePerson("r", "bob");
+    await expect.poll(() => bob.codes).toEqual(["join_forbidden"]);
+    expect([a.roomSize("r"), d.roomSize("r")]).toEqual([1, 1]);
+    expect([phone.codes, tablet.codes]).toEqual([["join_forbidden"], []]);
+    expect(errors).toEqual([]);
   });
 }

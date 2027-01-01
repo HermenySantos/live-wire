@@ -4,14 +4,16 @@ import type {
   Adapter,
   AdapterContext,
   AdapterFactory,
+  Peers,
   PendingItem,
+  Removal,
   RoomListener,
   RoomView,
   Submission,
 } from "@live-wire/server";
 import { createClient, type RedisClientOptions } from "@redis/client";
 import { z } from "zod";
-import { encodeEvent, parseChange, snapshotSchema } from "./messages.ts";
+import { encodeEvent, parseChange, removalSchema, snapshotSchema } from "./messages.ts";
 import { RoomMirror } from "./room-mirror.ts";
 import { scripts } from "./scripts.ts";
 
@@ -35,6 +37,9 @@ export interface RedisAdapterOptions {
 const COMMAND_TIMEOUT_MS = 5000;
 /** A connection that is silent for longer than this, pings included, is replaced. */
 const SILENCE_MS = 15_000;
+/** How much of the log of removals is kept, for servers that lost their connection for a while. */
+const REMOVALS_KEPT = 10_000;
+const REMOVALS_KEPT_MS = 24 * 60 * 60 * 1000;
 
 function connectionOptions(url: string) {
   return {
@@ -68,7 +73,10 @@ export function redisAdapter(options: RedisAdapterOptions): AdapterFactory {
   };
 }
 
-class RedisAdapter implements Adapter {
+class RedisAdapter implements Adapter, Peers {
+  readonly peers = this;
+  /** Tells this server's own messages from those of others. */
+  readonly #serverId = randomUUID();
   readonly #context: AdapterContext;
   readonly #prefix: string;
   readonly #renewEveryMs: number;
@@ -79,6 +87,10 @@ class RedisAdapter implements Adapter {
   readonly #mirrors = new Map<string, RoomMirror>();
   /** Channels that could not be unsubscribed from. */
   readonly #strays = new Set<string>();
+  /** The last removal that this server has read. Undefined until it has started. */
+  #lastRemoval: string | undefined;
+  /** Reads of the log of removals, one after the other. */
+  #reading: Promise<void> = Promise.resolve();
   #renewal: ReturnType<typeof setInterval> | undefined;
 
   constructor(options: RedisAdapterOptions, context: AdapterContext) {
@@ -107,6 +119,16 @@ class RedisAdapter implements Adapter {
 
   async connect(): Promise<void> {
     await Promise.all([this.#commands.connect(), this.#subscriber.connect()]);
+    try {
+      await this.#subscriber.subscribe(this.#usageChannel, this.#onUsage);
+      await this.#subscriber.subscribe(this.#removals, () => this.#onRemoval());
+      // Nobody is connected to this server yet, so what was removed before does not concern it.
+      const latest = await this.#commands.xRevRange(this.#removals, "+", "-", { COUNT: 1 });
+      this.#lastRemoval = latest?.[0]?.id ?? "0-0";
+    } catch (error) {
+      await this.close();
+      throw error;
+    }
     this.#renewal = setInterval(() => this.#syncAll(), this.#renewEveryMs);
     this.#renewal.unref();
   }
@@ -184,6 +206,16 @@ class RedisAdapter implements Adapter {
     return (await this.#decide(roomId, item, "")) !== -1;
   }
 
+  async shareUsage(usage: string): Promise<void> {
+    await this.#commands.publish(this.#usageChannel, `${this.#serverId} ${usage}`);
+  }
+
+  async remove({ roomId, person }: Removal): Promise<void> {
+    const kept = [String(REMOVALS_KEPT), String(REMOVALS_KEPT_MS)];
+    const args = [this.#removals, this.#serverId, roomId, person, ...kept];
+    await this.#commands.remove([this.#removals], args);
+  }
+
   async close(): Promise<void> {
     clearInterval(this.#renewal);
     this.#mirrors.clear();
@@ -220,8 +252,40 @@ class RedisAdapter implements Adapter {
     }
   };
 
+  readonly #onUsage = (message: string): void => {
+    const space = message.indexOf(" ");
+    if (message.slice(0, space) === this.#serverId) return;
+    try {
+      this.#context.onUsage(message.slice(space + 1));
+    } catch (error) {
+      this.#context.onError(error);
+    }
+  };
+
+  #onRemoval(): void {
+    this.#reading = this.#reading
+      .then(() => this.#readRemovals())
+      .catch((error: unknown) => this.#context.onError(error));
+  }
+
+  /** Read on from the last one. A message that says so may get lost, but not what it is about. */
+  async #readRemovals(): Promise<void> {
+    if (this.#lastRemoval === undefined) return;
+    const log = await this.#commands.xRead({ key: this.#removals, id: this.#lastRemoval });
+    for (const { id, message } of log?.[0]?.messages ?? []) {
+      this.#lastRemoval = id;
+      try {
+        const { from, ...removal } = removalSchema.parse(message);
+        if (from !== this.#serverId) this.#context.onRemoval(removal);
+      } catch (error) {
+        this.#context.onError(error);
+      }
+    }
+  }
+
   #syncAll(): void {
     if (!this.#commands.isReady || !this.#subscriber.isReady) return;
+    this.#onRemoval();
     for (const channel of this.#strays) {
       this.#strays.delete(channel);
       if (!this.#mirrors.has(channel)) this.#unsubscribe(channel);
@@ -240,6 +304,16 @@ class RedisAdapter implements Adapter {
 
   #args(roomId: string, args: readonly string[]): string[] {
     return [this.#channel(roomId), ...args];
+  }
+
+  // No braces, so no room can have the same name.
+  get #usageChannel(): string {
+    return `${this.#prefix}:usage`;
+  }
+
+  /** The log of removals, and also the channel that says when there is a new one. */
+  get #removals(): string {
+    return `${this.#prefix}:removals`;
   }
 
   #channel(roomId: string): string {

@@ -7,7 +7,8 @@ Conventions for working on live-wire with Claude Code. Read this before changing
 A TypeScript toolkit for real-time live events. One Zod schema (`defineEvents`) types and
 validates every WebSocket event on both server and client. See `README.md`, `ROADMAP.md` and
 `docs/design/0001-architecture.md` (the source of truth for protocol decisions). Running on
-several servers is in `docs/design/0002-redis.md` and `docs/design/0003-nats.md`.
+several servers is in `docs/design/0002-redis.md` and `docs/design/0003-nats.md`, and limits and
+bans across servers in `docs/design/0004-people-across-servers.md`.
 
 ## Layout
 

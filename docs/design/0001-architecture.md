@@ -145,8 +145,9 @@ is for logs, and is kept short however bad the input was.
     A join that is being decided at that moment is ended too, because its hook may have looked before
     the change. An emit whose hook is still running is refused.
   - What the member sent before stays in the room and in the moderation queue.
-  - It works on one server. The choice is a function over requests, and neither can travel, so with
-    several servers the application tells each of them in its own way.
+  - It works on one server, because the choice is a function over requests, and neither can travel.
+    `server.removePerson` takes a name instead and reaches every server. See
+    [ADR 0004](./0004-people-across-servers.md).
 - The two refusals have separate codes, because a refused join ends the client's membership
   and a refused emit does not. The client drops a room it is refused, and does not ask for it
   again when it reconnects.
@@ -189,13 +190,13 @@ is for logs, and is kept short however bad the input was.
   - It is per connection, and one person can open many. `limitBy` names the person behind a request,
     and all connections of one person then share the limits on emits. live-wire cannot know who that
     is by itself: an address can stand for a whole office, and a user id is the application's.
-  - What a person has used is remembered for a minute after their last emit, so reconnecting does not
-    help. By then every bucket is full again, and forgetting them changes nothing.
+  - What a person has used is remembered until all of their buckets are full again, so reconnecting does
+    not help. Forgetting them then changes nothing.
   - `limitBy` is not async. It runs for every emit, and before `onEmit`, to keep a flood away from
     lookups. `onJoin` has run by then and can have stored the user. If `limitBy` fails, the emit counts
     for its connection alone: without an answer there is still a limit.
-  - Each server counts for itself. A shared count would cost a round trip per emit. Someone with
-    connections to three servers can emit three times as much.
+  - Servers that share rooms tell each other ten times per second what each person used. Asking about
+    every emit would cost a round trip each. See [ADR 0004](./0004-people-across-servers.md).
 - `maxEmitsPerMinute` sets a stricter limit per event type, with a bucket that holds one minute's
   worth. It is per minute because the events that need it, such as questions to a moderator, come
   a few at a time. An emit has to pass both limits. It has no default, because only the

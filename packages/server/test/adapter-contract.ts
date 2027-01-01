@@ -8,6 +8,8 @@ export const context: AdapterContext = {
   roomGraceMs: 200,
   maxPendingPerRoom: 2,
   onError: () => {},
+  onUsage: () => {},
+  onRemoval: () => {},
 };
 
 /** Writes down what an adapter reports, one line per call. */

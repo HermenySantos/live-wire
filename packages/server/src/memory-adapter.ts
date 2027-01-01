@@ -25,6 +25,7 @@ interface MemoryRoom {
  * it returns, so members have been sent an event by the time `append` hands back its promise.
  */
 export class MemoryAdapter implements Adapter {
+  readonly peers = undefined;
   readonly #context: AdapterContext;
   readonly #rooms = new Map<string, MemoryRoom>();
 

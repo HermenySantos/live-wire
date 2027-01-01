@@ -1,3 +1,4 @@
+import type { IncomingMessage } from "node:http";
 import { createLiveWireClient, type LiveWireClient } from "@live-wire/client";
 import { defineEvents } from "@live-wire/core";
 import { afterEach, describe, expect, it } from "vitest";
@@ -167,5 +168,70 @@ describe("removeMembers", () => {
     // What a JavaScript caller could write by mistake.
     expect(server.removeMembers("r", () => JSON.parse("{}"))).toBe(0);
     expect(server.roomSize("r")).toBe(2);
+  });
+
+  describe("removePerson", () => {
+    const users = new WeakMap<IncomingMessage, string>();
+    const identify = (request: IncomingMessage) => users.get(request);
+
+    it("removes by the name that identify gives", async () => {
+      await start({ identify: ({ url }) => url?.slice(1) });
+      const [phone, laptop] = [await join("ann", "r", "q"), await join("ann", "r")];
+      const bob = await join("bob", "r");
+      await server.removePerson("r", "ann");
+      expect([server.roomSize("r"), server.roomSize("q")]).toEqual([1, 1]);
+      await expect.poll(() => phone.errors).toEqual(["r:join_forbidden"]);
+      await expect.poll(() => laptop.errors).toEqual(["r:join_forbidden"]);
+      expect(bob.errors).toEqual([]);
+    });
+
+    it("ends a join whose hook does not know yet who it is", async () => {
+      const verdict = gate();
+      let asked = 0;
+      await start({
+        identify,
+        onJoin: async ({ request }) => {
+          asked += 1;
+          const answer = await verdict.promise;
+          users.set(request, request.url?.slice(1) ?? "");
+          return answer;
+        },
+      });
+      const [ann, bob] = [connect("ann"), connect("bob")];
+      const joined = ann.client.join("r");
+      joined.catch(() => {});
+      const other = bob.client.join("r");
+      await expect.poll(() => asked).toBe(2);
+      await server.removePerson("r", "ann");
+      verdict.open(true);
+      await expect(joined).rejects.toThrow(/Removed from this room/);
+      await other;
+      expect(server.roomSize("r")).toBe(1);
+      expect(ann.errors).toEqual(["r:join_forbidden"]);
+    });
+
+    it("leaves a connection alone that identify fails on, and removes the others", async () => {
+      const failed: unknown[] = [];
+      await start({
+        identify: ({ url }) => {
+          if (url === "/bob") throw new Error("no session");
+          return url?.slice(1);
+        },
+        onHookError: (error) => failed.push(error),
+      });
+      await join("bob", "r");
+      await join("ann", "r");
+      await server.removePerson("r", "ann");
+      expect(server.roomSize("r")).toBe(1);
+      expect(failed).toHaveLength(1);
+    });
+
+    it("refuses to run without identify or without a name", async () => {
+      await start();
+      expect(() => server.removePerson("r", "ann")).toThrow(/needs the option identify/);
+      await server.close();
+      await start({ identify });
+      expect(() => server.removePerson("r", "")).toThrow(/name of a person/);
+    });
   });
 });

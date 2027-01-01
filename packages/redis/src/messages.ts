@@ -77,5 +77,8 @@ export const snapshotSchema = z
   .tuple([z.string(), number, number, z.array(storedEventSchema), queueSchema])
   .transform(([epoch, rev, seq, events, queue]) => ({ epoch, rev, seq, events, queue }));
 
+/** An entry in the log of removals. `from` is the server that wrote it. */
+export const removalSchema = z.object({ from: z.string(), roomId: z.string(), person: z.string() });
+
 /** What the `sync` script returns. */
 export type Snapshot = z.infer<typeof snapshotSchema>;

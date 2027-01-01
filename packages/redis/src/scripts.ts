@@ -4,7 +4,7 @@ import { type CommandParser, defineScript } from "@redis/client";
 // writer of every room's `seq`. No script reads a payload: Redis' own JSON library turns `[]`
 // into `{}` and rounds large numbers, so payloads pass through as text.
 //
-// Every script gets a room's three keys, in this order:
+// Every script but the last gets a room's three keys, in this order:
 //   KEYS[1]  hash: `epoch`, `seq` and `rev`. The room exists as long as this key does.
 //   KEYS[2]  list: the last events, oldest first. The last one is the one at `seq`.
 //   KEYS[3]  hash: the moderation queue, from event id to "<rev> <event>".
@@ -93,11 +93,22 @@ local events = {}
 if missing > 0 then events = redis.call('LRANGE', KEYS[2], -missing, -1) end
 return {epoch, rev, seq, events, redis.call('HGETALL', KEYS[3])}`;
 
+/**
+ * Write a removal down and wake up the servers, which then read it. KEYS[1] is the log of removals.
+ * ARGV: channel, the server that asks, room id, person, how many to keep, time to live in ms.
+ */
+const REMOVE = `
+redis.call('XADD', KEYS[1], 'MAXLEN', '~', ARGV[5], '*',
+  'from', ARGV[2], 'roomId', ARGV[3], 'person', ARGV[4])
+redis.call('PEXPIRE', KEYS[1], ARGV[6])
+redis.call('PUBLISH', ARGV[1], '')
+return 1`;
+
 /** The reply is checked with Zod where it is used. */
-const script = (source: string) =>
+const script = (source: string, keyCount = 3) =>
   defineScript({
     SCRIPT: source,
-    NUMBER_OF_KEYS: 3,
+    NUMBER_OF_KEYS: keyCount,
     parseCommand(parser: CommandParser, keys: readonly string[], args: readonly string[]) {
       parser.pushKeys([...keys]);
       parser.push(...args);
@@ -110,4 +121,5 @@ export const scripts = {
   submit: script(SUBMIT),
   decide: script(DECIDE),
   sync: script(SYNC),
+  remove: script(REMOVE, 1),
 };

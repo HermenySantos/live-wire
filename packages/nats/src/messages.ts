@@ -69,3 +69,6 @@ export function parseQueued({ subject, headers, rev, json }: Received): QueueCha
   const id = subject.slice(subject.lastIndexOf(".") + 1);
   return { log: "queue", rev: revSchema.parse(rev), id, status, event };
 }
+
+/** An entry in the stream of removals. `from` is the server that wrote it. */
+export const removalSchema = z.object({ from: z.string(), roomId: z.string(), person: z.string() });

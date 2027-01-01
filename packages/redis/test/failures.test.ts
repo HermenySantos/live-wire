@@ -1,8 +1,11 @@
+import type { IncomingMessage } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cluster } from "../../server/test/cluster.ts";
 import { redisAdapter } from "../src/index.ts";
 import { RedisProcess, skipRedis } from "./redis-process.ts";
+
+const userOf = ({ url }: IncomingMessage) => url?.split("user=")[1];
 
 const numbers = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => `${from + i}:${from + i}`);
@@ -112,5 +115,32 @@ describe.skipIf(skipRedis)("when Redis fails", { timeout: 30_000 }, () => {
     await expect.poll(() => ann.heard).toEqual(["1:first", "2:stuck"]);
     ann.client.emit("r", "chat", "fine");
     await expect.poll(() => ann.heard).toEqual(["1:first", "2:stuck", "3:fine"]);
+  });
+
+  it("removes a person once a server that missed it is back", async () => {
+    const b = await start({ identify: userOf });
+    const [ann, bob] = [await join(b), await join(b, "bob")];
+    // Written down by another server, and the message about it is lost.
+    const entry = ["from", "another", "roomId", "r", "person", "ann"];
+    await redis.command("XADD", "live-wire:removals", "*", ...entry);
+    await sleep(200);
+    expect(ann.codes).toEqual([]);
+    await redis.command("CLIENT", "KILL", "TYPE", "pubsub");
+    await expect.poll(() => ann.codes, { timeout: 5000 }).toEqual(["join_forbidden"]);
+    expect(bob.codes).toEqual([]);
+  });
+
+  it("says so if other servers cannot be told of a removal, and works after Redis lost everything", async () => {
+    const options = { identify: userOf };
+    const [a, b] = await Promise.all([start(options), start(options)]);
+    const [phone, laptop] = [await join(a), await join(b)];
+    await a.removePerson("other", "ann");
+    await redis.crash();
+    await expect(a.removePerson("r", "ann")).rejects.toThrow();
+    await expect.poll(() => phone.codes).toEqual(["join_forbidden"]);
+    await redis.run();
+    const again = () => a.removePerson("r", "ann").then(() => "told", String);
+    await expect.poll(again, { timeout: 10_000 }).toBe("told");
+    await expect.poll(() => laptop.codes, { timeout: 5000 }).toEqual(["join_forbidden"]);
   });
 });
