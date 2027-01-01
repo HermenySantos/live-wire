@@ -59,7 +59,9 @@ const server = await createLiveWireServer({
 ```
 
 `limitBy` runs for every emit and cannot be async. A connection without a name has its own limits.
-Each server counts for itself.
+Servers that share rooms through Redis or NATS tell each other ten times per second what each name has used.
+Somebody who uses several servers in the same moment can use the limit on each, and then has to wait
+until the average is right again.
 
 A join over its limit is not lost. The server reads nothing more from that connection until it is due.
 A new connection may join `maxRoomsPerConnection` rooms at once, so a reconnect is not held up.
@@ -72,16 +74,20 @@ those per address in your proxy.
 - `onJoin({ request, roomId })` and `onEmit({ request, roomId, type, data })` answer `true` to
   allow. They may be async. Without them, everything is allowed.
 - `onJoin` runs again on every rejoin after a drop or a gap. A refused member leaves the room.
-- `server.removeMembers(roomId, (request) => ...)` takes members out at once, for example after a ban.
-  Change what `onJoin` answers first, because that is what keeps them out:
+- `server.removePerson(roomId, person)` takes somebody out at once, for example after a ban, on every server
+  that shares the room. The option `identify` names the person behind a connection, and like `limitBy` it
+  cannot be async. Change what `onJoin` answers first, because that is what keeps them out:
 
   ```ts
-  banned.add(userId); // onJoin refuses who is in here
-  server.removeMembers("chat:1", (request) => userIds.get(request) === userId);
+  // option: identify: (request) => userIds.get(request)
+  await bans.add(userId); // where onJoin looks, on every server
+  await server.removePerson("chat:1", userId);
   ```
 
-  It returns how many connections it removed. It only knows the ones on this server, so with several
-  servers call it on each, for example through a Redis channel of your own.
+  A server that is cut off from Redis or NATS removes them when it is back. If the call rejects, this server could
+  not tell the others, so call it again.
+- `server.removeMembers(roomId, (request) => ...)` picks members with a function, on this server only. It
+  returns how many connections it removed.
 - `onEmit` runs on every emit, so look a user up once and keep the result:
 
   ```ts

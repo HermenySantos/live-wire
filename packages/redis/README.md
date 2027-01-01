@@ -37,6 +37,8 @@ sessions are not needed: a client that reconnects to another server gets what it
   `unavailable`, `broadcast` rejects and joins wait. Everything resumes by itself.
 - `broadcast` reaches a room's members on every server. `roomSize()` and `metrics()` count this
   server only.
+- `removePerson` and the limits of `limitBy` work across servers. The names that `limitBy` and `identify` give
+  go through Redis, and those of removed people stay there for a day, so use ids and not session tokens.
 - In `onModeration`, `submittedBy` is undefined if the sender is on another server. Join the records
   by `id`: the `submitted` one always has it.
 - Set `maxmemory-policy noeviction`, and turn snapshots off (`save ""`) if this Redis has no other use.
