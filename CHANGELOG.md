@@ -7,7 +7,7 @@ Until 1.0, a minor version (0.2.0) may break your code and a patch version (0.1.
 protocol has its own version, which client and server agree on when they connect. See
 [version negotiation](./docs/design/0001-architecture.md#version-negotiation).
 
-## 0.2.0 (not released yet)
+## 0.2.0
 
 ### Added
 
