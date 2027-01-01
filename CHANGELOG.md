@@ -7,6 +7,36 @@ Until 1.0, a minor version (0.2.0) may break your code and a patch version (0.1.
 protocol has its own version, which client and server agree on when they connect. See
 [version negotiation](./docs/design/0001-architecture.md#version-negotiation).
 
+## 0.3.0 (not released yet)
+
+### Added
+
+- **`server.removePerson(roomId, person)`** takes a person out of a room on every server that shares it through
+  Redis or NATS, for example after a ban. The new option `identify` names the person behind a connection. A server
+  that has lost its connection to Redis or NATS at that moment removes them when it is back. `removeMembers`
+  still works on one server.
+
+### Changed
+
+- **`limitBy` counts across servers** that share Redis or NATS. They tell each other ten times per second what
+  each person emitted, so no emit waits for it. Somebody who uses several servers within the same moment can
+  still get up to the limit through on each, and is then refused until the average is right again. See
+  [ADR 0004](./docs/design/0004-people-across-servers.md).
+- **Breaking for adapters of your own:** `Adapter` has a new required property `peers`. Set it to `undefined` if
+  your adapter never connects several servers.
+
+### Compatibility
+
+The wire protocol is still version 1. Servers of 0.2 and 0.3 can share one Redis or NATS, but those of 0.2
+do not hear of `removePerson` and count emits for themselves. Update all of them before you rely on it.
+
+### Known gaps
+
+- `removePerson` is for one room. Call it for each room that the person may be in.
+- Redis Cluster is not supported, and `@live-wire/nats` was tested with up to 1,000 rooms at a time.
+- Load tests ran on a single machine, without real networks or phones. See
+  [Scaling live-wire](./docs/scaling.md).
+
 ## 0.2.0
 
 ### Added

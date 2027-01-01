@@ -33,10 +33,25 @@ export class TokenBucket {
     return this.#left >= 0 ? 0 : (-this.#left * 1000) / this.#perSecond;
   }
 
+  /** Use up tokens that were spent elsewhere. What is missing has to refill before the next one. */
+  spend(tokens: number): void {
+    this.#refill();
+    this.#left -= tokens;
+  }
+
+  /** True if this bucket is the same as a new one. */
+  get isFull(): boolean {
+    return this.#available(this.#nowMs()) >= this.#capacity;
+  }
+
   #refill(): void {
     const now = this.#nowMs();
-    const regained = ((now - this.#countedAt) * this.#perSecond) / 1000;
-    this.#left = Math.min(this.#capacity, this.#left + regained);
+    this.#left = this.#available(now);
     this.#countedAt = now;
+  }
+
+  #available(now: number): number {
+    const regained = ((now - this.#countedAt) * this.#perSecond) / 1000;
+    return Math.min(this.#capacity, this.#left + regained);
   }
 }

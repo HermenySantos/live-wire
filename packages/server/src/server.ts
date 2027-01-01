@@ -22,7 +22,7 @@ import {
   selectSubprotocol,
 } from "@live-wire/core";
 import { type RawData, WebSocketServer } from "ws";
-import type { AdapterFactory, Submission } from "./adapter.ts";
+import type { AdapterFactory, Removal, Submission } from "./adapter.ts";
 import { EmitLimits } from "./emit-limits.ts";
 import { Heartbeat } from "./heartbeat.ts";
 import {
@@ -39,6 +39,7 @@ import { MemoryAdapter } from "./memory-adapter.ts";
 import { type DeliveryCounters, Outbox } from "./outbox.ts";
 import { type Room, RoomRegistry } from "./rooms.ts";
 import { TokenBucket } from "./token-bucket.ts";
+import { encodeUsage, parseUsage } from "./usage.ts";
 
 /** What happened on one `join` with `sinceSeq`. Reported through `onRejoin`. */
 export interface RejoinReport {
@@ -107,12 +108,22 @@ export interface LiveWireServerOptions<E extends EventMap> {
   /**
    * Names the person behind a connection, for example by user id or address. All connections with
    * the same name then share the limits on emits, also after a reconnect. Without a name, a
-   * connection has its own limits. Each server counts for itself.
+   * connection has its own limits.
+   *
+   * Servers that share an adapter tell each other about ten times per second what people with a
+   * name have emitted. Somebody who uses several servers within that moment can get more through,
+   * up to the limit on each server, and is then refused until the average is right again.
    *
    * It is called for every emit and cannot be async. Look the user up in `onJoin`, and keep it in
    * a `WeakMap` under the request.
    */
   readonly limitBy?: (request: IncomingMessage) => string | undefined;
+  /**
+   * Names the user behind a connection, for `removePerson`. Undefined if there is none. Cannot be
+   * async: look the user up in `onJoin` and keep it, as for `limitBy`. It may be the same
+   * function, but does not have to be. You may want to limit by address and ban by user id.
+   */
+  readonly identify?: (request: IncomingMessage) => string | undefined;
   /**
    * Joins a single connection may make per second. Defaults to 10. It may first make as many at
    * once as it may have rooms, so a client that reconnects gets all of its rooms back without
@@ -188,8 +199,9 @@ export interface LiveWireServerOptions<E extends EventMap> {
   /**
    * Called when `onJoin`, `onEmit` or `onModeration` throws or rejects. After a failed `onJoin`
    * or `onEmit` the attempt is refused, and the client is not told why. Also called when
-   * `limitBy` throws, and the emit then counts for its connection only. Defaults to
-   * `console.error`. Do not throw from it.
+   * `limitBy` throws, and the emit then counts for its connection only, and when `identify` throws,
+   * and `removePerson` then leaves that connection alone. Defaults to `console.error`. Do not throw
+   * from it.
    */
   readonly onHookError?: (error: unknown) => void;
   /**
@@ -251,10 +263,20 @@ export interface LiveWireServer<E extends EventMap> {
    * `join_forbidden` and do not come back by themselves. What they already sent stays.
    *
    * First change what `onJoin` answers, or they can join again. This includes clients whose join is
-   * still being decided. Works on this server only: with several, call it on each. Returns how
-   * many connections were removed.
+   * still being decided. Works on this server only, see `removePerson` for all of them. Returns
+   * how many connections were removed.
    */
   removeMembers(roomId: string, matches: (request: IncomingMessage) => boolean): number;
+  /**
+   * Take a person out of a room on every server that shares the adapter, for example after a ban.
+   * `person` is the name that the option `identify` gives their connections. Otherwise it works as
+   * `removeMembers`: first change what `onJoin` answers, on all servers.
+   *
+   * They are out on this server when the call returns, and on the others a moment later. A server
+   * that has lost its connection to Redis or NATS removes them when it is back. Rejects if this
+   * server cannot tell the others, which `onAdapterError` hears as well. Then call it again.
+   */
+  removePerson(roomId: string, person: string): Promise<void>;
   /** Number of connections currently in a room, on this server only. */
   roomSize(roomId: string): number;
   /** Reads every connection, so call it when scraping metrics and not per event. */
@@ -267,6 +289,12 @@ type ModerateMessage = Extract<RawClientMessage, { kind: "moderate" }>;
 
 /** How often to forget the people that `limitBy` named and that are gone. */
 const SWEEP_LIMITS_MS = 60_000;
+
+/** How often to tell other servers what people have emitted here. */
+const SHARE_USAGE_MS = 100;
+
+/** What a client reads after `removeMembers` or `removePerson`. */
+const REMOVED = "Removed from this room";
 
 /** The longest wait a Node timer can do. It turns anything above into 1 ms. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -288,6 +316,8 @@ interface JoinInProgress {
   readonly roomId: string;
   /** Set by `removeMembers`. The client has been told, so the join just ends. */
   isRevoked: boolean;
+  /** Whom `removePerson` took out of the room since. `onJoin` may not know yet who this is. */
+  readonly removed: Set<string>;
 }
 
 /**
@@ -314,6 +344,7 @@ export async function createLiveWireServer<E extends EventMap>(
     maxPendingPerRoom = 1000,
     maxEmitsPerMinute = {},
     limitBy,
+    identify,
     onJoin,
     onEmit,
     onModeration,
@@ -358,6 +389,10 @@ export async function createLiveWireServer<E extends EventMap>(
     throw new TypeError(`"${moderated[0]}" is moderated, so onJoin has to name the moderators`);
   }
 
+  const emitLimits = new EmitLimits(maxEmitsPerSecond, perMinute);
+  const connections = new Set<Connection>();
+  /** Until the adapter is there, nobody is connected and there is nobody to remove. */
+  let hasAdapter = false;
   /** Set by `close`, after which failures of the adapter are expected. */
   let closing = false;
   const adapter = await createAdapter({
@@ -367,7 +402,13 @@ export async function createLiveWireServer<E extends EventMap>(
     onError: (error) => {
       if (!closing) onAdapterError(error);
     },
+    onUsage: (usage) => emitLimits.addUsage(parseUsage(usage)),
+    onRemoval: (removal) => {
+      if (hasAdapter) removePersonHere(removal);
+    },
   });
+  const { peers } = adapter;
+  emitLimits.isShared = peers !== undefined && limitBy !== undefined;
   const rooms = new RoomRegistry<Connection>(adapter, (roomId, { members, moderators }) => ({
     onEvent({ seq, type, frame }) {
       // During a rolling deploy another server may know types that this one does not. They get
@@ -392,13 +433,12 @@ export async function createLiveWireServer<E extends EventMap>(
       }
     },
   }));
-  const connections = new Set<Connection>();
+  hasAdapter = true;
   /** Finds the sender of an event in the moderation queue, while it is connected here. */
   const connectionOf = new WeakMap<IncomingMessage, Connection>();
   const counters: DeliveryCounters = { dropped: 0, coalesced: 0, slowDisconnects: 0 };
   let deadDisconnects = 0;
   let throttled = 0;
-  const emitLimits = new EmitLimits(maxEmitsPerSecond, perMinute);
 
   const socketOptions = {
     maxPayload: maxPayloadBytes,
@@ -475,15 +515,55 @@ export async function createLiveWireServer<E extends EventMap>(
     });
   }
 
-  function personBehind(request: IncomingMessage): string | undefined {
+  function nameBy(option: "limitBy" | "identify", request: IncomingMessage): string | undefined {
     try {
-      const person: unknown = limitBy?.(request);
-      // A promise, which JavaScript lets through, would be a new person for every emit.
+      const person: unknown = { limitBy, identify }[option]?.(request);
+      // A promise, which JavaScript lets through, would be a new person every time.
       if (person === undefined || typeof person === "string") return person;
-      throw new TypeError("limitBy must return a string or undefined");
+      throw new TypeError(`${option} must return a string or undefined`);
     } catch (error) {
       onHookError(error);
       return undefined;
+    }
+  }
+
+  function removeHere(roomId: string, matches: (request: IncomingMessage) => boolean): number {
+    const isIn = ({ rooms, joining }: Connection) =>
+      rooms.has(roomId) || joining?.roomId === roomId;
+    // A closed connection is a member until the last frames it sent have been handled.
+    const candidates = new Set([...(rooms.get(roomId)?.members ?? []), ...connections]);
+    // Ask about all of them first, so that nobody is removed if `matches` throws. Only `true`
+    // counts, because a promise, which JavaScript lets through, would remove everyone.
+    const removed = [...candidates].filter((c) => isIn(c) && matches(c.request) === true);
+    for (const connection of removed) {
+      if (connection.joining?.roomId === roomId) connection.joining.isRevoked = true;
+      shutOut(connection, roomId, REMOVED);
+    }
+    return removed.length;
+  }
+
+  function removePersonHere({ roomId, person }: Removal): void {
+    for (const { joining } of connections) {
+      if (joining?.roomId === roomId) joining.removed.add(person);
+    }
+    removeHere(roomId, (request) => nameBy("identify", request) === person);
+  }
+
+  /** True if the member was removed during its join. Then it has also been told. */
+  function isRevoked(connection: Connection, progress: JoinInProgress): boolean {
+    if (progress.isRevoked || progress.removed.size === 0) return progress.isRevoked;
+    const person = nameBy("identify", connection.request);
+    if (person === undefined || !progress.removed.has(person)) return false;
+    progress.isRevoked = true;
+    shutOut(connection, progress.roomId, REMOVED);
+    return true;
+  }
+
+  function shareUsage(): void {
+    for (const usage of encodeUsage(emitLimits.takeUsage())) {
+      peers?.shareUsage(usage).catch((error: unknown) => {
+        if (!closing) onAdapterError(error);
+      });
     }
   }
 
@@ -563,7 +643,7 @@ export async function createLiveWireServer<E extends EventMap>(
           return;
         }
       }
-      if (progress.isRevoked) rooms.giveUp(roomId);
+      if (isRevoked(connection, progress)) rooms.giveUp(roomId);
       else acceptJoin(message, room, role);
     }
 
@@ -736,7 +816,7 @@ export async function createLiveWireServer<E extends EventMap>(
         });
         return;
       }
-      const progress: JoinInProgress = { roomId, isRevoked: false };
+      const progress: JoinInProgress = { roomId, isRevoked: false, removed: new Set() };
       connection.joining = progress;
       return decideJoin(message, progress).finally(() => {
         connection.joining = undefined;
@@ -746,7 +826,7 @@ export async function createLiveWireServer<E extends EventMap>(
     async function decideJoin(message: JoinMessage, progress: JoinInProgress): Promise<void> {
       const { roomId } = message;
       const verdict = onJoin ? await ask(onJoin, { request, roomId }, onHookError) : true;
-      if (progress.isRevoked) return;
+      if (isRevoked(connection, progress)) return;
       if (verdict === true) await join(message, "member", progress);
       else if (verdict === "moderator") await join(message, "moderator", progress);
       // A member may be asking for a replay. A refusal then takes it out of the room, so both
@@ -774,7 +854,7 @@ export async function createLiveWireServer<E extends EventMap>(
         }
         case "emit": {
           // First, so that a flood costs as little as possible and never reaches a hook.
-          const overLimit = emitLimits.take(connection, personBehind(request), message.type);
+          const overLimit = emitLimits.take(connection, nameBy("limitBy", request), message.type);
           if (overLimit) {
             const most =
               overLimit === "second"
@@ -836,6 +916,7 @@ export async function createLiveWireServer<E extends EventMap>(
   }
 
   const sweep = setInterval(() => emitLimits.sweep(), SWEEP_LIMITS_MS).unref();
+  const sharing = emitLimits.isShared ? setInterval(shareUsage, SHARE_USAGE_MS).unref() : undefined;
 
   const address = (options.server?.address() ?? wss.address()) as AddressInfo | string | null;
   const port = typeof address === "object" && address ? address.port : 0;
@@ -851,19 +932,16 @@ export async function createLiveWireServer<E extends EventMap>(
       });
       return appended;
     },
-    removeMembers(roomId, matches) {
-      const isIn = ({ rooms, joining }: Connection) =>
-        rooms.has(roomId) || joining?.roomId === roomId;
-      // A closed connection is a member until the last frames it sent have been handled.
-      const candidates = new Set([...(rooms.get(roomId)?.members ?? []), ...connections]);
-      // Ask about all of them first, so that nobody is removed if `matches` throws. Only `true`
-      // counts, because a promise, which JavaScript lets through, would remove everyone.
-      const removed = [...candidates].filter((c) => isIn(c) && matches(c.request) === true);
-      for (const connection of removed) {
-        if (connection.joining?.roomId === roomId) connection.joining.isRevoked = true;
-        shutOut(connection, roomId, "Removed from this room");
-      }
-      return removed.length;
+    removeMembers: removeHere,
+    removePerson(roomId, person) {
+      if (!identify) throw new TypeError("removePerson needs the option identify");
+      if (!person) throw new TypeError("removePerson needs the name of a person");
+      removePersonHere({ roomId, person });
+      const told = Promise.resolve(peers?.remove({ roomId, person }));
+      told.catch((error: unknown) => {
+        if (!closing) onAdapterError(error);
+      });
+      return told;
     },
     roomSize(roomId) {
       return rooms.size(roomId);
@@ -890,6 +968,7 @@ export async function createLiveWireServer<E extends EventMap>(
     async close() {
       closing = true;
       clearInterval(sweep);
+      clearInterval(sharing);
       rooms.clear();
       for (const client of wss.clients) client.terminate();
       try {

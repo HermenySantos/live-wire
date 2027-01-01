@@ -27,6 +27,25 @@ export class Names {
     return `${this.#prefix}.room.*`;
   }
 
+  /** The stream that holds the latest removals of people from rooms, and the subject of each. */
+  get removalStream(): string {
+    return `${this.#prefix}_removals`;
+  }
+
+  get removals(): string {
+    return `${this.#prefix}.removals`;
+  }
+
+  /** Where NATS says that it has stored a removal. */
+  get removed(): string {
+    return `${this.#prefix}.removed`;
+  }
+
+  /** Where servers tell each other what people have emitted. Not stored. */
+  get usage(): string {
+    return `${this.#prefix}.usage`;
+  }
+
   /** A room's events. A message's place in this stream is the event's `seq`. */
   eventStream(roomId: string, epoch: string): string {
     return `${this.#prefix}_events_${encodeRoom(roomId)}_${epoch}`;

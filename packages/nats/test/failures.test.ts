@@ -1,8 +1,11 @@
+import type { IncomingMessage } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cluster } from "../../server/test/cluster.ts";
 import { natsAdapter } from "../src/index.ts";
 import { NatsProcess, skipNats, startProxy } from "./nats-process.ts";
+
+const userOf = ({ url }: IncomingMessage) => url?.split("user=")[1];
 
 const numbers = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => `${from + i}:${from + i}`);
@@ -171,5 +174,40 @@ describe.skipIf(skipNats)("when NATS fails", { timeout: 30_000 }, () => {
     await expect.poll(() => ann.heard).toEqual(["1:first", "2:stuck"]);
     ann.client.emit("r", "chat", "fine");
     await expect.poll(() => ann.heard).toEqual(["1:first", "2:stuck", "3:fine"]);
+  });
+
+  it("removes a person once a server that was cut off is back", async () => {
+    const options = { identify: userOf };
+    const a = await start(options);
+    const proxy = await startProxy(nats.port);
+    const b = await start({ ...options, adapter: natsAdapter({ servers: proxy.url }) });
+    const [ann, bob] = [await join(b), await join(b, "bob")];
+    proxy.cut();
+    await a.removePerson("r", "ann");
+    await sleep(200);
+    expect(ann.codes).toEqual([]);
+    proxy.heal();
+    await expect.poll(() => ann.codes, { timeout: 5000 }).toEqual(["join_forbidden"]);
+    expect(bob.codes).toEqual([]);
+    proxy.close();
+  });
+
+  it("says so if other servers cannot be told of a removal, and works after NATS lost everything", async () => {
+    const options = { identify: userOf };
+    const [a, b] = await Promise.all([start(options), start(options)]);
+    const [phone, laptop] = [await join(a), await join(b)];
+    await laptop.client.join("other");
+    // The new stream will have as many as the servers have read from the old one.
+    await a.removePerson("other", "ann");
+    await expect.poll(() => laptop.codes).toEqual(["join_forbidden"]);
+    await nats.crash();
+    await expect(a.removePerson("r", "ann")).rejects.toThrow();
+    await expect.poll(() => phone.codes).toEqual(["join_forbidden"]);
+    await nats.wipe();
+    await nats.run();
+    const again = () => a.removePerson("r", "ann").then(() => "told", String);
+    await expect.poll(again, { timeout: 10_000 }).toBe("told");
+    const twice = ["join_forbidden", "join_forbidden"];
+    await expect.poll(() => laptop.codes, { timeout: 5000 }).toEqual(twice);
   });
 });

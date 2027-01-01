@@ -44,6 +44,8 @@ or [`@live-wire/redis`](https://github.com/HermenySantos/live-wire/tree/main/pac
   `unavailable`, `broadcast` rejects and joins wait. Everything resumes by itself.
 - `broadcast` reaches a room's members on every server. `roomSize()` and `metrics()` count this
   server only.
+- `removePerson` and the limits of `limitBy` work across servers. The names that `limitBy` and `identify` give
+  go through NATS, and those of removed people stay there for a day, so use ids and not session tokens.
 - In `onModeration`, `submittedBy` is undefined if the sender is on another server. Join the records
   by `id`: the `submitted` one always has it.
 - Streams of expired rooms are deleted within about two minutes, by any server that is running.

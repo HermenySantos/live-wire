@@ -3,6 +3,8 @@ export type {
   Adapter,
   AdapterContext,
   AdapterFactory,
+  Peers,
+  Removal,
   RoomListener,
   RoomView,
   SequencedEvent,

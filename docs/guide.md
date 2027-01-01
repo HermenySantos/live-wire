@@ -99,7 +99,9 @@ const server = await createLiveWireServer({
 });
 ```
 
-To take away access that someone already has, call `server.removeMembers`. A refused `join` rejects, and a refused `emit` arrives in `client.onError` as `emit_forbidden`.
+To take away access that someone already has, for example after a ban, name the user behind a connection
+with `identify` and call `server.removePerson("chat:1", userId)`. It works on all servers that share the
+room. See [the server README](../packages/server#authorization). A refused `join` rejects, and a refused `emit` arrives in `client.onError` as `emit_forbidden`.
 A slow check holds up only its own connection, and that connection's events keep their order.
 See [who sees what order](./design/0001-architecture.md#ordering-guarantees).
 

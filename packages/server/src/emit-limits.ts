@@ -1,18 +1,20 @@
 import { TokenBucket } from "./token-bucket.ts";
-
-const MINUTE_MS = 60_000;
+import type { Usage } from "./usage.ts";
 
 /** What one connection, or one person on several of them, may still emit. */
 class Allowance {
   readonly all: TokenBucket;
   readonly byType = new Map<string, TokenBucket>();
-  usedAt = 0;
 
   constructor(perSecond: number, perMinute: ReadonlyMap<string, number>, nowMs: () => number) {
     this.all = new TokenBucket(perSecond, perSecond, nowMs);
     for (const [type, limit] of perMinute) {
       this.byType.set(type, new TokenBucket(limit / 60, limit, nowMs));
     }
+  }
+
+  get isFull(): boolean {
+    return this.all.isFull && [...this.byType.values()].every((bucket) => bucket.isFull);
   }
 }
 
@@ -26,6 +28,10 @@ export class EmitLimits {
   readonly #nowMs: () => number;
   readonly #people = new Map<string, Allowance>();
   readonly #connections = new WeakMap<object, Allowance>();
+  /** What people used since the last `takeUsage`. */
+  #used = new Map<string, Usage>();
+  /** Set this to tell other servers, and then call `takeUsage` regularly. */
+  isShared = false;
 
   /** `nowMs` must never go backwards, which rules out `Date.now`. */
   constructor(
@@ -46,16 +52,40 @@ export class EmitLimits {
   /** Use up one emit. Answers which limit is in the way, if any. */
   take(connection: object, person: string | undefined, type: string): "second" | "minute" | null {
     const allowance = this.#allowance(connection, person);
-    allowance.usedAt = this.#nowMs();
     if (!allowance.all.take()) return "second";
-    return allowance.byType.get(type)?.take() === false ? "minute" : null;
+    const isOfType = allowance.byType.get(type)?.take();
+    if (person && this.isShared) {
+      const used = this.#used.get(person) ?? { total: 0, byType: new Map() };
+      this.#used.set(person, used);
+      used.total += 1;
+      if (isOfType) used.byType.set(type, (used.byType.get(type) ?? 0) + 1);
+    }
+    return isOfType === false ? "minute" : null;
   }
 
-  /** Forget people who sent nothing for a minute. By then a new allowance is the same as theirs. */
+  /** What people used here since the last call. What was refused used nothing. */
+  takeUsage(): ReadonlyMap<string, Usage> {
+    const used = this.#used;
+    if (used.size > 0) this.#used = new Map();
+    return used;
+  }
+
+  /**
+   * Count what people used on another server. It may be more than they had left, if they used
+   * several servers in the same moment. They then wait until they have made up for it.
+   */
+  addUsage(people: ReadonlyMap<string, Usage>): void {
+    for (const [person, { total, byType }] of people) {
+      const allowance = this.#allowance({}, person);
+      allowance.all.spend(total);
+      for (const [type, count] of byType) allowance.byType.get(type)?.spend(count);
+    }
+  }
+
+  /** Forget people whose limits are full again. A new allowance is the same as theirs. */
   sweep(): void {
-    const before = this.#nowMs() - MINUTE_MS;
-    for (const [person, { usedAt }] of this.#people) {
-      if (usedAt <= before) this.#people.delete(person);
+    for (const [person, allowance] of this.#people) {
+      if (allowance.isFull) this.#people.delete(person);
     }
   }
 

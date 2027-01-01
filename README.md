@@ -174,16 +174,17 @@ Every frame is a versioned JSON envelope. Server events look like this:
 
 ## Documentation
 
-| read this                                              | for                                                             |
-| ------------------------------------------------------ | --------------------------------------------------------------- |
-| [Guide](./docs/guide.md)                               | each feature with code: React, replay, slow clients, moderation |
-| [Memory, Redis or NATS](./docs/choosing-an-adapter.md) | which adapter to use, and how they were measured                |
-| [Scaling live-wire](./docs/scaling.md)                 | how many servers an event needs                                 |
-| [Load test](./docs/load-test.md)                       | results for one server and for several with Redis               |
-| [ADR 0001](./docs/design/0001-architecture.md)         | protocol, ordering, replay, back-pressure, moderation           |
-| [ADR 0002](./docs/design/0002-redis.md)                | rooms on several servers with Redis                             |
-| [ADR 0003](./docs/design/0003-nats.md)                 | rooms on several servers with NATS JetStream                    |
-| [Changelog](./CHANGELOG.md), [Roadmap](./ROADMAP.md)   | what is in each version, and the plan it was built to           |
+| read this                                               | for                                                             |
+| ------------------------------------------------------- | --------------------------------------------------------------- |
+| [Guide](./docs/guide.md)                                | each feature with code: React, replay, slow clients, moderation |
+| [Memory, Redis or NATS](./docs/choosing-an-adapter.md)  | which adapter to use, and how they were measured                |
+| [Scaling live-wire](./docs/scaling.md)                  | how many servers an event needs                                 |
+| [Load test](./docs/load-test.md)                        | results for one server and for several with Redis               |
+| [ADR 0001](./docs/design/0001-architecture.md)          | protocol, ordering, replay, back-pressure, moderation           |
+| [ADR 0002](./docs/design/0002-redis.md)                 | rooms on several servers with Redis                             |
+| [ADR 0003](./docs/design/0003-nats.md)                  | rooms on several servers with NATS JetStream                    |
+| [ADR 0004](./docs/design/0004-people-across-servers.md) | limits and bans that work on all servers                        |
+| [Changelog](./CHANGELOG.md), [Roadmap](./ROADMAP.md)    | what is in each version, and the plan it was built to           |
 
 ## Contributing
 

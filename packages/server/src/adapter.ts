@@ -70,6 +70,33 @@ export interface AdapterContext {
   readonly maxPendingPerRoom: number;
   /** For failures that no call is waiting for, such as a lost connection. */
   readonly onError: (error: unknown) => void;
+  /** What another server passed to `Peers.shareUsage`. */
+  readonly onUsage: (usage: string) => void;
+  /** What another server passed to `Peers.remove`. */
+  readonly onRemoval: (removal: Removal) => void;
+}
+
+/** Take a person out of a room. The name is what the server option `identify` answers. */
+export interface Removal {
+  readonly roomId: string;
+  readonly person: string;
+}
+
+/**
+ * Reaches the other servers that share rooms with this one. They hear of it through their
+ * `AdapterContext`, and the server that calls does not. See ADR 0004.
+ */
+export interface Peers {
+  /**
+   * Tell the others what people emitted here. Called at most ten times per second, more if there
+   * are very many people. It is fine if a server that cannot be reached right now never hears it.
+   */
+  shareUsage(usage: string): Promise<void>;
+  /**
+   * Tell the others to remove somebody. This must not get lost: a server that cannot be reached
+   * right now has to hear it when it is back. Resolves once that is certain.
+   */
+  remove(removal: Removal): Promise<void>;
 }
 
 /**
@@ -81,6 +108,8 @@ export interface AdapterContext {
  * made is then unknown.
  */
 export interface Adapter {
+  /** Undefined if no other server can share these rooms. */
+  readonly peers: Peers | undefined;
   /** Follow a room, and create it if it does not exist. Not called again before `release`. */
   open(roomId: string, listener: RoomListener): Promise<RoomView>;
   /** Stop following a room. Its last member on this server has left. */
